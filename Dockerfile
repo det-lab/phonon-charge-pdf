@@ -28,20 +28,41 @@ RUN wget https://repo.anaconda.com/archive/Anaconda3-2024.10-1-Linux-x86_64.sh -
 ENV PATH="/opt/anaconda/bin:${PATH}"
 
 # Initialize conda for bash shell
+RUN echo ". /opt/anaconda/etc/profile.d/conda.sh" >> ~/.bash_profile
 RUN echo ". /opt/anaconda/etc/profile.d/conda.sh" >> ~/.bashrc
 
 # Copy environment.yaml file
 COPY NR_Fano_dan_env.yaml .
 
 # Create conda environment from the yaml file
+# this installs fpm and intel compiler
 RUN conda env create -f NR_Fano_dan_env.yaml
+RUN echo "conda activate NR_Fano" >> ~/.bash_profile
 RUN echo "conda activate NR_Fano" >> ~/.bashrc
 
+# Source - https://stackoverflow.com/a/39777387
+# Posted by Ahmad Abdelghany, modified by community. See post 'Timeline' for change history
+# Retrieved 2025-11-09, License - CC BY-SA 4.0
+# this command, together with putting conda activation in .bash_profile, means we have
+# enabled the conda environment for every command
+SHELL ["/bin/bash", "--login", "-c"] 
+
 # Copy the fortran code over
-COPY PpqFort.f90 .
+# first we build the expected directory structure
+# and then we copy files
+RUN mkdir /app/src
+RUN mkdir /app/test
+
+COPY src /app/src/
+COPY test /app/test
+COPY fpm.toml /app/
+
+# also copy over the python functions for testing
+RUN mkdir /app/python
+COPY python /app/python/
+COPY *.py /app
 
 # Now compile the fortran code
-RUN gfortran -fPIC -shared -O3 -march=native -ffast-math -fopenmp -ftree-parallelize-loops=4 -o PpqFort.so PpqFort.f90
+RUN fpm test --compiler gfortran --profile release --flag "-march=native -fopenmp -ftree-parallelize-loops=4" \
+    && fpm install --prefix=.
 
-# Set the shell to bash with login to ensure .bashrc is sourced
-SHELL ["/bin/bash", "--login", "-c"]
