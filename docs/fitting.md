@@ -127,10 +127,11 @@ wrong.
 A table covers a fixed box of parameters and never extrapolates, so every fit — with a
 table or without — has to **keep every parameter inside the box, with `p10 >= p0` and
 `q10 >= q0`**. Without a table, the Fortran side's own check for this is a fatal
-`error stop` — it kills the whole process, not a catchable Python exception — so never let
-the optimizer evaluate a violating point in the first place; with a table, the same
-violation raises a catchable `OutOfBoxError` instead. [MCMC](mcmc.md) enforces the
-identical rules, just through `log_prior` instead of inline in the objective.
+`error stop`; with a table, the same violation kills the process the same way, via
+`OutOfBoxError` (adr/0017: uncatchable, not a Python exception a bare `except:` can
+swallow and retry past) — either way, never let the optimizer evaluate a violating point
+in the first place. [MCMC](mcmc.md) enforces the identical rules, just through
+`log_prior` instead of inline in the objective.
 
 `BOUNDS` is `{name: (lo, hi)}` in physical units, flat — the same convention
 `generate_events()` already uses for its `F0_NR`/`F0_ER` keyword arguments: `F0` is the one
@@ -139,14 +140,14 @@ parameter that genuinely differs per band, so it's two separate keys, `F0_NR`/`F
 pass them as their fixed values or leave them out.
 
 - `Ppq_compiled(..., prior_bounds=BOUNDS)` checks `BOUNDS` against every table given, at
-  construction, and raises `PriorNotCoveredError` if it reaches outside one — listing each
-  short axis and the `BOX=` rebuild command that would cover it.
+  construction, and kills the process with `PriorNotCoveredError` if it reaches outside
+  one — listing each short axis and the `BOX=` rebuild command that would cover it.
 - `check_points(points)` checks a set of points — a fit's starting guess, or MCMC's
   starting walkers — against the box the same way, before a slow run gets the chance to
   hit one outside it.
-- At run time, a query outside the box raises `OutOfBoxError` naming the axis, the value,
-  the box and the table file. Once the setup checks above pass, that means a bug or a NaN,
-  not a parameter choice.
+- At run time, a query outside the box kills the process with `OutOfBoxError` naming the
+  axis, the value, the box and the table file. Once the setup checks above pass, that
+  means a bug or a NaN, not a parameter choice.
 - `table_bounds()` reports the widest bounds every given table actually covers, in this
   same flat shape (`F0_NR`/`F0_ER` per band; shared parameters intersected if more than one
   table is given) — useful for sanity-checking `BOUNDS` you chose for other reasons, not

@@ -11,6 +11,7 @@ Run from the repository root:  python test/python/test_normgrid.py
 
 import itertools
 import os
+import subprocess
 import sys
 import tempfile
 
@@ -98,13 +99,53 @@ v = table(k=node_pt["k"], F0=node_pt["F0"], V=node_pt["V"], p0=node_pt["p0"],
           p10=node_pt["p0"] + node_pt["dp"], q0=node_pt["q0"], q10=node_pt["q0"] + node_pt["dq"])
 check("exact at a node", abs(v - poly(node_pt, degs)) < 1e-13 * abs(v))
 mid = dict(k=0.175, F0=1e-2, V=3.0, p0=0.064, p10=0.5, q0=0.2, q10=0.3)
-check("out of box raises (k)", raises(ng.OutOfBoxError, lambda: table(**dict(mid, k=0.5))))
-check("out of box raises (V)", raises(ng.OutOfBoxError, lambda: table(**dict(mid, V=2.0))))
-check("out of box raises (F0 too large)", raises(ng.OutOfBoxError, lambda: table(**dict(mid, F0=10.0))))
-check("out of box raises (F0 <= 0)", raises(ng.OutOfBoxError, lambda: table(**dict(mid, F0=0.0))))
-check("p10 < p0 raises (dp < 0)", raises(ng.OutOfBoxError, lambda: table(**dict(mid, p10=0.05))))
-check("q10 < q0 raises (dq < 0)", raises(ng.OutOfBoxError, lambda: table(**dict(mid, q10=0.15))))
-check("NaN raises", raises(ng.OutOfBoxError, lambda: table(**dict(mid, q0=float("nan")))))
+
+# OutOfBoxError's raise site in NormInterpolator.__call__/check_prior/
+# check_points became a fatal() call (os._exit(), not a catchable
+# exception, adr/0017) -- testing it means a subprocess, the same way
+# test_erecoil_table_fortran.py already tests Fortran's own error stop.
+# _TABLE_SETUP rebuilds the exact same deterministic polynomial fixture
+# `table` (and `mid`) the parent process built above, so the child sees an
+# identical object.
+_TABLE_SETUP = f"""
+import itertools
+import sys
+import numpy as np
+sys.path.insert(0, {os.path.join(REPO_ROOT, "python", "cli")!r})
+import normgrid as ng
+
+
+def poly(c, degs):
+    x = [c[a] for a in ng.BAND_AXES["NR"]]
+    return (1.0 + 0.5 * x[0] ** degs[0] * x[1] ** degs[1] - 2.0 * x[2] ** degs[2]
+            + 0.3 * x[3] ** degs[3] * x[4] ** degs[4] + x[5] ** degs[5] * x[6] ** degs[6])
+
+
+degs = {degs!r}
+nodes = {{a: ng.chebyshev_lobatto(*ng.DEFAULT_BOX[a], d + 1) for a, d in zip(ng.AXES, degs)}}
+grid = np.array([poly(dict(zip(ng.AXES, pt)), degs)
+                 for pt in itertools.product(*[nodes[a] for a in ng.AXES])]).reshape([d + 1 for d in degs])
+table = ng.NormInterpolator(ng.AXES, nodes, grid, band="NR", ep_range=ng.DEFAULT_EP_RANGE,
+                            eq_range=ng.DEFAULT_EQ_RANGE, fixed=ng.DEFAULT_FIXED)
+mid = {mid!r}
+"""
+
+
+def _run_in_subprocess(code, timeout=60):
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=timeout)
+
+
+def _table_call_subprocess(call_expr):
+    return _run_in_subprocess(_TABLE_SETUP + f"\n{call_expr}\nprint('REACHED_THE_END')\n")
+
+
+for name, override in [("k", "k=0.5"), ("V", "V=2.0"), ("F0 too large", "F0=10.0"), ("F0 <= 0", "F0=0.0"),
+                       ("p10 < p0 (dp < 0)", "p10=0.05"), ("q10 < q0 (dq < 0)", "q10=0.15"),
+                       ("NaN", "q0=float('nan')")]:
+    proc = _table_call_subprocess(f"table(**dict(mid, {override}))")
+    check(f"out of box kills the process ({name})",
+         proc.returncode != 0 and "REACHED_THE_END" not in proc.stdout and "OutOfBoxError" in proc.stderr,
+         detail=f"returncode={proc.returncode!r} stdout={proc.stdout!r} stderr={proc.stderr[-300:]!r}")
 check("NR table requires k", raises(ValueError, lambda: table(**{k: v for k, v in mid.items() if k != "k"})))
 check("mismatched Z rejected", raises(ValueError, lambda: table(**mid, Z=40.0)))
 check("matching Z/eps accepted", np.isfinite(table(**mid, Z=32.0, eps=3.0e-3)))
@@ -257,14 +298,13 @@ check("ER held-out points stay inside the ER F0 box",
       all(0.1 <= ng.coords_at(held_ER, i)["F0"] <= 0.35 for i in range(40)))
 
 # ---- out-of-box errors carry what is needed to act on them ----
-try:
-    table(**dict(mid, V=3.9))
-    e = None
-except ng.OutOfBoxError as err:
-    e = err
-check("OutOfBoxError names the axis, value, box and query",
-      e is not None and e.axis == "V" and e.value == 3.9 and e.box == table.box["V"] and e.query["V"] == 3.9)
-check("OutOfBoxError message says to check the prior at setup", e is not None and "check_prior" in str(e))
+proc = _table_call_subprocess("table(**dict(mid, V=3.9))")
+lo, hi = table.box["V"]
+check("the fatal message names the axis, value, box and query",
+      proc.returncode != 0 and "REACHED_THE_END" not in proc.stdout and "V=3.9" in proc.stderr
+      and f"[{lo:.6g}, {hi:.6g}]" in proc.stderr,
+      detail=f"stderr={proc.stderr[-400:]!r}")
+check("the fatal message says to check the prior at setup", "check_prior" in proc.stderr)
 
 # ---- MCMC setup: prior vs the table's box ----
 design = dict(k=(0.13, 0.22), F0=(1e-5, 1.0), V=(2.7, 3.3), p0=(0.2 * ng.P0_MEAN, 1.8 * ng.P0_MEAN),
@@ -283,15 +323,39 @@ check("table_bounds() contains the design prior's p10/q10",
       tb["p10"][0] <= 0.3 and tb["p10"][1] >= 0.6 and tb["q10"][0] <= 0.2 and tb["q10"][1] >= 0.4)
 
 
-def prior_error(bounds):
-    try:
-        table.check_prior(bounds)
-    except ng.PriorNotCoveredError as err:
-        return str(err)
+# PriorNotCoveredError's raise sites became fatal() calls too (adr/0017)
+# -- same subprocess approach as the OutOfBoxError cases above. design's
+# own values are already resolved floats (no ng.P0_MEAN/ng.Q0_MEAN left to
+# re-import), so a literal-safe repr() makes them a valid literal for the
+# child -- plain repr() emits bare inf/nan text (one of the cases below
+# needs an unbounded prior), which isn't parseable Python on its own.
+
+
+def _literal(obj):
+    if isinstance(obj, float) and not np.isfinite(obj):
+        return f"float({repr(obj)!r})"
+    if isinstance(obj, dict):
+        return "{" + ", ".join(f"{_literal(k)}: {_literal(v)}" for k, v in obj.items()) + "}"
+    if isinstance(obj, (tuple, list)):
+        body = ", ".join(_literal(v) for v in obj)
+        return f"({body},)" if isinstance(obj, tuple) and len(obj) == 1 else \
+               (f"({body})" if isinstance(obj, tuple) else f"[{body}]")
+    return repr(obj)
+
+
+def _check_prior_subprocess(bounds):
+    return _run_in_subprocess(_TABLE_SETUP + f"\ntable.check_prior({_literal(bounds)})\nprint('REACHED_THE_END')\n")
+
+
+def _prior_error(bounds):
+    """The fatal message's text if bounds kills the process, else None."""
+    proc = _check_prior_subprocess(bounds)
+    if proc.returncode != 0 and "REACHED_THE_END" not in proc.stdout:
+        return proc.stderr
     return None
 
 
-msg = prior_error(dict(design, V=(2.5, 4.0), q10=(0.2, 0.47)))
+msg = _prior_error(dict(design, V=(2.5, 4.0), q10=(0.2, 0.47)))
 check("wide prior: every short axis is listed", msg is not None and "V: prior reaches" in msg and "dq: prior reaches" in msg
       and "k: prior" not in msg)
 check("wide prior: q10 above 0.4 lifts the q0 cap, so q0 is short too", msg is not None and "q0: prior reaches" in msg)
@@ -301,11 +365,11 @@ hint = msg.split("BOX=\"")[1].split("\"")[0] if msg else ""
 wider = ng.parse_box(hint, "NR")
 check("the suggested box covers the prior", wider["V"][0] <= 2.5 and wider["V"][1] >= 4.0
       and wider["dq"][1] >= 0.47 - 0.2 * ng.Q0_MEAN)
-check("unbounded prior is an error of its own", "unbounded" in (prior_error(dict(design, V=(2.7, float("inf")))) or ""))
-check("missing parameter is an error", "k: no prior bounds" in (prior_error({p: v for p, v in design.items() if p != "k"}) or ""))
-check("a range for fixed Z is an error", "fixes Z" in (prior_error(dict(design, Z=(30.0, 34.0))) or ""))
-check("the fixed Z value itself is fine", prior_error(dict(design, Z=32.0)) is None)
-check("empty prior (q10 entirely below q0) is an error", "empty" in (prior_error(dict(design, q0=(0.3, 0.4), q10=(0.1, 0.2))) or ""))
+check("unbounded prior is an error of its own", "unbounded" in (_prior_error(dict(design, V=(2.7, float("inf")))) or ""))
+check("missing parameter is an error", "k: no prior bounds" in (_prior_error({p: v for p, v in design.items() if p != "k"}) or ""))
+check("a range for fixed Z is an error", "fixes Z" in (_prior_error(dict(design, Z=(30.0, 34.0))) or ""))
+check("the fixed Z value itself is fine", _prior_error(dict(design, Z=32.0)) is None)
+check("empty prior (q10 entirely below q0) is an error", "empty" in (_prior_error(dict(design, q0=(0.3, 0.4), q10=(0.1, 0.2))) or ""))
 
 # starting points (e.g. an emcee walker ball)
 walkers = {p: rng.uniform(*tb[p], 64) for p in table.params()}
@@ -313,13 +377,26 @@ walkers["p10"] = np.maximum(walkers["p10"], walkers["p0"])
 walkers["q10"] = np.maximum(walkers["q10"], walkers["q0"])
 table.check_points(walkers)
 check("points inside the box pass", True)
+
+# check_points' own PriorNotCoveredError site is fatal too -- a fresh
+# walker ball (seed doesn't need to match the parent's `rng`, only that
+# indices 3/7 land outside the table's V box the same way) built and
+# checked entirely inside the child.
+_CHECK_POINTS_SCRIPT = _TABLE_SETUP + """
+tb = table.table_bounds()
+rng2 = np.random.default_rng(99)
+walkers = {p: rng2.uniform(*tb[p], 64) for p in table.params()}
+walkers["p10"] = np.maximum(walkers["p10"], walkers["p0"])
+walkers["q10"] = np.maximum(walkers["q10"], walkers["q0"])
 walkers["V"][[3, 7]] = 3.5
-try:
-    table.check_points(walkers)
-    msg = None
-except ng.PriorNotCoveredError as err:
-    msg = str(err)
-check("points outside: counted per axis, first one named", msg is not None and "2 of 64" in msg and "point 3" in msg)
+table.check_points(walkers)
+print("REACHED_THE_END")
+"""
+proc = _run_in_subprocess(_CHECK_POINTS_SCRIPT)
+check("points outside: counted per axis, first one named, kills the process",
+      proc.returncode != 0 and "REACHED_THE_END" not in proc.stdout
+      and "2 of 64" in proc.stderr and "point 3" in proc.stderr,
+      detail=f"stdout={proc.stdout!r} stderr={proc.stderr[-400:]!r}")
 
 # box specs
 check("parse_box replaces only the given axes", ng.parse_box("V=2.5:4", "ER")["V"] == (2.5, 4.0)

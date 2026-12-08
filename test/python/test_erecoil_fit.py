@@ -14,6 +14,7 @@ Run from the repository root:  python test/python/test_erecoil_fit.py
 
 import json
 import os
+import subprocess
 import sys
 import warnings
 
@@ -34,7 +35,6 @@ from erecoil_fit import (fit_sum_of_exponentials, fit_turnon_times_sum_of_expone
                          check_fit_against_events, PErecoilFit, load_fit, _density, _density_bump,
                          _density_gauss_line)
 from erecoil_table import PErecoilTable
-from normgrid import OutOfBoxError
 
 failures = []
 
@@ -121,21 +121,42 @@ ks = check_fit_against_events(fit, events)
 check("check_fit_against_events: self-consistent sample passes (p > 0.01)", ks.pvalue > 0.01,
      detail=f"p={ks.pvalue}")
 
-# --- valid-region hard failure (adr/0016) ---
+# --- valid-region hard failure (adr/0016), now uncatchable (adr/0017) ---
+# OutOfBoxError's raise site in PErecoilFit.__call__ became a fatal() call
+# (os._exit(), not a catchable exception) -- testing it means a subprocess,
+# the same way test_erecoil_table_fortran.py already tests Fortran's own
+# error stop. from_identity rebuilds the exact fit (no renormalization)
+# from its perecoil_identity() JSON, so the child sees the identical object.
+
+
+def _run_in_subprocess(code, timeout=60):
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=timeout)
+
+
+def _eval_in_subprocess(identity, erecoil):
+    code = f"""
+import sys, json
+sys.path.insert(0, {os.path.join(REPO_ROOT, "python")!r})
+from erecoil_fit import PErecoilFit
+fit = PErecoilFit.from_identity(json.loads({json.dumps(identity)!r}))
+fit({erecoil!r})
+print("REACHED_THE_END")
+"""
+    return _run_in_subprocess(code)
+
 
 # Default valid region is [0, erecoil_max] -- unchanged historical behavior:
 # evaluating within it works exactly as before.
-try:
-    fit(fit.erecoil_max * 0.5)
-    check("default valid region: evaluating well inside [0, erecoil_max] doesn't raise", True)
-except OutOfBoxError:
-    check("default valid region: evaluating well inside [0, erecoil_max] doesn't raise", False)
+identity = fit.perecoil_identity()
+proc = _eval_in_subprocess(identity, fit.erecoil_max * 0.5)
+check("default valid region: evaluating well inside [0, erecoil_max] doesn't raise",
+     proc.returncode == 0 and "REACHED_THE_END" in proc.stdout,
+     detail=f"returncode={proc.returncode!r} stderr={proc.stderr[-300:]!r}")
 
-try:
-    fit(fit.erecoil_max + 1.0)
-    check("default valid region: evaluating past erecoil_max raises OutOfBoxError", False)
-except OutOfBoxError:
-    check("default valid region: evaluating past erecoil_max raises OutOfBoxError", True)
+proc = _eval_in_subprocess(identity, fit.erecoil_max + 1.0)
+check("default valid region: evaluating past erecoil_max kills the process (adr/0017)",
+     proc.returncode != 0 and "REACHED_THE_END" not in proc.stdout and "OutOfBoxError" in proc.stderr,
+     detail=f"returncode={proc.returncode!r} stdout={proc.stdout!r} stderr={proc.stderr[-300:]!r}")
 
 check("negative Erecoil still returns 0.0, not a raise", float(fit(-5.0)) == 0.0)
 
@@ -147,25 +168,25 @@ check("negative Erecoil still returns 0.0, not a raise", float(fit(-5.0)) == 0.0
 narrow_fit = PErecoilFit(fit.a * (fit.erecoil_max / 100.0), fit.b, fit.C * (fit.erecoil_max / 100.0),
                          erecoil_max=100.0, valid_min=10.0, valid_max=90.0,
                          x0_off=200.0, w0_off=10.0)
-try:
-    narrow_fit(50.0)
-    check("narrow valid region: evaluating inside [valid_min, valid_max] doesn't raise", True)
-except OutOfBoxError:
-    check("narrow valid region: evaluating inside [valid_min, valid_max] doesn't raise", False)
+narrow_identity = narrow_fit.perecoil_identity()
 
-try:
-    narrow_fit(95.0)
-    check("narrow valid region: evaluating just outside valid_max raises", False)
-except OutOfBoxError as exc:
-    check("narrow valid region: evaluating just outside valid_max raises", True)
-    check("OutOfBoxError carries axis/value/box/source", exc.axis == "Erecoil" and exc.box == (10.0, 90.0),
-         detail=f"axis={exc.axis} box={exc.box}")
+proc = _eval_in_subprocess(narrow_identity, 50.0)
+check("narrow valid region: evaluating inside [valid_min, valid_max] doesn't raise",
+     proc.returncode == 0 and "REACHED_THE_END" in proc.stdout,
+     detail=f"returncode={proc.returncode!r} stderr={proc.stderr[-300:]!r}")
 
-try:
-    narrow_fit(5.0)
-    check("narrow valid region: evaluating just outside valid_min raises", False)
-except OutOfBoxError:
-    check("narrow valid region: evaluating just outside valid_min raises", True)
+proc = _eval_in_subprocess(narrow_identity, 95.0)
+check("narrow valid region: evaluating just outside valid_max kills the process",
+     proc.returncode != 0 and "REACHED_THE_END" not in proc.stdout and "OutOfBoxError" in proc.stderr,
+     detail=f"returncode={proc.returncode!r} stdout={proc.stdout!r} stderr={proc.stderr[-300:]!r}")
+check("the fatal message carries valid_min/valid_max and the value that fell outside",
+     "[10, 90]" in proc.stderr and "95" in proc.stderr,
+     detail=f"stderr={proc.stderr[-300:]!r}")
+
+proc = _eval_in_subprocess(narrow_identity, 5.0)
+check("narrow valid region: evaluating just outside valid_min kills the process",
+     proc.returncode != 0 and "REACHED_THE_END" not in proc.stdout and "OutOfBoxError" in proc.stderr,
+     detail=f"returncode={proc.returncode!r} stdout={proc.stdout!r} stderr={proc.stderr[-300:]!r}")
 
 check("valid_max must be > valid_min at construction",
      _raises(lambda: PErecoilFit([1.0], [10.0], 0.0, erecoil_max=100.0, valid_min=50.0, valid_max=50.0)))

@@ -4,7 +4,8 @@ Tests for erecoil_table.PErecoilTable wired into Ppq_py.py's integration path
 p_erecoil, and integrate_inspect's erecoil_bounds): a table covering the full
 range a point needs should reproduce the closed-form PErecoil_NR/PErecoil_ER
 result closely, and a table too narrow for the point being evaluated should
-raise normgrid.OutOfBoxError rather than silently return a truncated value.
+kill the process (normgrid.fatal, adr/0017) rather than silently return a
+truncated value.
 
 Needs h5py. No Fortran needed.
 
@@ -12,6 +13,7 @@ Run from the repository root:  python test/python/test_erecoil_table_integration
 """
 
 import os
+import subprocess
 import sys
 import tempfile
 
@@ -22,7 +24,6 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "python"))
 sys.path.insert(0, os.path.join(REPO_ROOT, "python", "cli"))
 import Ppq_py as ppq
 from erecoil_table import PErecoilTable, save_erecoil_table
-from normgrid import OutOfBoxError
 
 failures = []
 
@@ -31,16 +32,6 @@ def check(name, cond, detail=""):
     print(f"{'PASS' if cond else 'FAIL'}  {name}{'  ' + detail if detail and not cond else ''}")
     if not cond:
         failures.append(name)
-
-
-def raises(exc, fn):
-    try:
-        fn()
-    except exc:
-        return True
-    except Exception:
-        return False
-    return False
 
 
 def write_exponential_like_fixture(path, pdf_func, erecoil_max, *, band, n=3000):
@@ -76,9 +67,32 @@ nr_narrow_path = os.path.join(tmp_dir, "erecoil_table_NR_narrow.h5")
 write_exponential_like_fixture(nr_narrow_path, ppq.PErecoil_NR, erecoil_max=2.0, band="NR")
 p_nr_narrow = PErecoilTable.from_hdf5(nr_narrow_path)
 
-check("Ppq_inspect_NR with a too-narrow table raises OutOfBoxError",
-      raises(OutOfBoxError, lambda: ppq.Ppq_inspect_NR(
-          Ep, Eq, erecoil_step=ERECOIL_STEP, p_erecoil=p_nr_narrow, **PARAMS)))
+# OutOfBoxError's raise site (inside Ppq_py.py's Ppq_inspect_NR/ER) became a
+# fatal() call (os._exit(), not a catchable exception, adr/0017) -- testing
+# it means a subprocess, the same way test_erecoil_table_fortran.py already
+# tests Fortran's own error stop. The narrow-table HDF5 fixtures still exist
+# on disk (tmp_dir isn't cleaned up until this process exits).
+
+
+def _run_in_subprocess(code, timeout=60):
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=timeout)
+
+
+_NR_NARROW_SCRIPT = f"""
+import sys
+sys.path.insert(0, {os.path.join(REPO_ROOT, "python")!r})
+sys.path.insert(0, {os.path.join(REPO_ROOT, "python", "cli")!r})
+import Ppq_py as ppq
+from erecoil_table import PErecoilTable
+p_nr_narrow = PErecoilTable.from_hdf5({nr_narrow_path!r})
+ppq.Ppq_inspect_NR({Ep!r}, {Eq!r}, erecoil_step={ERECOIL_STEP!r}, p_erecoil=p_nr_narrow, **{PARAMS!r})
+print("REACHED_THE_END")
+"""
+
+proc = _run_in_subprocess(_NR_NARROW_SCRIPT)
+check("Ppq_inspect_NR with a too-narrow table kills the process (adr/0017)",
+      proc.returncode != 0 and "REACHED_THE_END" not in proc.stdout and "OutOfBoxError" in proc.stderr,
+      f"returncode={proc.returncode!r} stdout={proc.stdout!r} stderr={proc.stderr[-300:]!r}")
 
 # ---- ER: same two checks ----
 
@@ -99,9 +113,21 @@ er_narrow_path = os.path.join(tmp_dir, "erecoil_table_ER_narrow.h5")
 write_exponential_like_fixture(er_narrow_path, ppq.PErecoil_ER, erecoil_max=2.0, band="ER")
 p_er_narrow = PErecoilTable.from_hdf5(er_narrow_path)
 
-check("Ppq_inspect_ER with a too-narrow table raises OutOfBoxError",
-      raises(OutOfBoxError, lambda: ppq.Ppq_inspect_ER(
-          Ep, Eq, erecoil_step=ERECOIL_STEP, p_erecoil=p_er_narrow, **ER_PARAMS)))
+_ER_NARROW_SCRIPT = f"""
+import sys
+sys.path.insert(0, {os.path.join(REPO_ROOT, "python")!r})
+sys.path.insert(0, {os.path.join(REPO_ROOT, "python", "cli")!r})
+import Ppq_py as ppq
+from erecoil_table import PErecoilTable
+p_er_narrow = PErecoilTable.from_hdf5({er_narrow_path!r})
+ppq.Ppq_inspect_ER({Ep!r}, {Eq!r}, erecoil_step={ERECOIL_STEP!r}, p_erecoil=p_er_narrow, **{ER_PARAMS!r})
+print("REACHED_THE_END")
+"""
+
+proc = _run_in_subprocess(_ER_NARROW_SCRIPT)
+check("Ppq_inspect_ER with a too-narrow table kills the process (adr/0017)",
+      proc.returncode != 0 and "REACHED_THE_END" not in proc.stdout and "OutOfBoxError" in proc.stderr,
+      f"returncode={proc.returncode!r} stdout={proc.stdout!r} stderr={proc.stderr[-300:]!r}")
 
 if failures:
     print(f"\n{len(failures)} FAILURE(S): {failures}")

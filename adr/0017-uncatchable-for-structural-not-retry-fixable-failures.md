@@ -1,6 +1,6 @@
 # 0017. Structural, not-retry-fixable failures should be uncatchable, not a Python exception
 
-Status: Proposed
+Status: Accepted
 Date: 2026-11-20
 
 ## Context
@@ -154,15 +154,40 @@ worsens on its own.
 - This is a breaking change to already-shipped, public behavior: any existing
   code (inside or outside this repo) that catches `OutOfBoxError` or
   `PriorNotCoveredError` today -- for any reason, including a reasonable one
-  this record didn't anticipate -- stops working the way it used to. Tracked
-  as a GitHub issue, not implemented directly by this record: an audit of
-  every existing raise site and every existing catch site (in this repo and,
-  as far as discoverable, downstream), confirming none of them are quietly
-  relying on catching these two for something legitimate that isn't actually
-  "retry with different settings." `GLConvergenceError` must NOT be swept into
-  this conversion -- `goodness_of_fit`'s own retry logic depends on it staying
+  this record didn't anticipate -- stops working the way it used to. A
+  broader audit of every raise/catch site *downstream* of this repo (code
+  this project doesn't own) is tracked as its own GitHub issue (#60), not
+  done by this record. `GLConvergenceError` was NOT swept into this
+  conversion -- `goodness_of_fit`'s own retry logic depends on it staying
   catchable (`adr/0009`), and the whole point of this record is narrowing
   which category a given failure belongs to, not collapsing the distinction.
+- **Implemented, 2026-12-08.** `normgrid.fatal(exc)`: flushes `stdout`
+  (`os._exit()` skips the normal buffer flush, so pending `print()` output
+  would otherwise be lost), writes `f"{type(exc).__name__}: {exc}\n"` to
+  `stderr`, flushes it, then `os._exit(1)`. Every production raise site in
+  this repo -- `normgrid.py` (`NormInterpolator.__call__`, `required_box`,
+  `check_prior`, `check_points`: 1 `OutOfBoxError` + 7
+  `PriorNotCoveredError`), `Ppq_py.py` (`Ppq_inspect_NR`/`ER`'s own
+  too-narrow-table/off-table-peak guards: 3 `OutOfBoxError`),
+  `erecoil_table.py` (`PErecoilTable.__call__`: 1), `erecoil_fit.py`
+  (`PErecoilFit.__call__`: 1) -- changed from `raise X(...)` to
+  `fatal(X(...))`; confirmed zero production catch sites existed anywhere in
+  this repo before the conversion (only test files caught them, and only to
+  assert the failure happens). Every test that exercised a catch of one of
+  these two now runs the triggering call in a subprocess and asserts on its
+  exit code and stderr instead of an in-process `try`/`except` --
+  `test_normgrid.py`, `test_erecoil_fit.py` (via `PErecoilFit.from_identity`,
+  adr/0021, to reconstruct the exact fit in the child without
+  re-normalizing), `test_erecoil_table.py`, `test_erecoil_table_integration.py`
+  -- the same subprocess pattern `test_erecoil_table_fortran.py` already used
+  for Fortran's own `error stop`. `docs/fitting.md`/`normalization-tables.md`
+  updated to stop calling the Python side "catchable" (it no longer is, and
+  now matches the Fortran side's own wording). This repo's own two outside
+  demonstrations of the old catchable behavior
+  (`nrFanoII_paper2022/analysis_notebooks/Ba_ER_Bump_and_Line_Fitting_amy.ipynb`,
+  `Cf_ER_Bump_Fitting_amy.ipynb`) were updated to demonstrate the new
+  behavior via a subprocess instead of a `try`/`except` in the notebook's own
+  kernel.
 - The `os._exit()` vs. on-disk-consistency question is answered, not left
   open: `adr/0017_hdf5_crash_experiment.py` forks a child process through
   `emcee.backends.hdf.HDFBackend.save_step` (emcee 3.1.6), killing it at four
@@ -184,14 +209,15 @@ worsens on its own.
   a worker dies (by any mechanism) -- remains open, inherited here rather than
   resolved. Both records now depend on it; it should be settled once, not
   investigated twice.
-- Once converted, `check_prior`/`check_points`'s own docs (and any place that
-  currently documents "catch `OutOfBoxError` and rebuild your box") need a
-  pass to stop describing a catch-and-continue workflow that no longer works
-  -- the new workflow is "the process ends, read the message, rebuild the box
-  or refit, start over," the same shape `check_valid_region`'s own message
-  already describes.
-- Verification for this record's own claims (the no-resumability argument,
-  the MPI-termination gap being pre-existing and not novel): none needed
-  beyond what's written here and in `adr/0009` -- this is a design record, not
-  an implementation; the actual conversion's own verification is the GitHub
-  issue's job.
+- `check_prior`/`check_points`/`NormInterpolator.__call__`'s own docstrings
+  already described "raise `PriorNotCoveredError`/`OutOfBoxError`", not a
+  catch-and-continue workflow, so they needed no wording change; the one
+  place that did describe the old catchable behavior explicitly
+  (`docs/fitting.md`) was updated (see above).
+- Verification: the full existing test suite (`test_normgrid.py`,
+  `test_erecoil_fit.py`, `test_erecoil_table.py`,
+  `test_erecoil_table_integration.py`, `test_erecoil_table_fortran.py`) passes
+  under Docker (`Dockerfile_gfortran`) with every affected check converted to
+  the subprocess pattern described above -- including the Fortran
+  cross-checks, confirming this Python-only conversion didn't disturb the
+  compiled side at all.
