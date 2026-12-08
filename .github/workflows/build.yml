@@ -5,6 +5,17 @@ name: Build
 
 on: [push, pull_request]
 
+# A push to a branch with an open PR fires both push and pull_request --
+# otherwise two full, identical compiler-matrix runs per push. head_ref is
+# only set for pull_request events (the PR's source branch); it falls back
+# to ref (the branch itself) for push events, so both resolve to the same
+# group key and dedupe against each other. cancel-in-progress also means a
+# newer push supersedes an older run of the same branch instead of letting
+# both finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref }}
+  cancel-in-progress: true
+
 defaults:
   run:
     shell: bash
