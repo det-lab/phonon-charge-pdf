@@ -1,7 +1,19 @@
 # 0013. A curated KDE table, with an enforced bandwidth margin, for recoil spectra a fit can't represent
 
-Status: Proposed
+Status: Superseded by 0019, 0020
 Date: 2026-11-13
+
+**Superseded, 2026-12-08**: this record's whole premise -- that `erecoil_fit.py`'s fitted
+family is monotone by construction and so cannot represent Ba-133 ER's real bump at all --
+turned out to be solvable without a table. `adr/0019`/`adr/0020` added two new, still
+smooth, still globally-analytic *composable terms* on `PErecoilFit` itself (an erf-windowed
+"bump", and a Gaussian line) that do represent exactly the non-monotonic features this
+record surveyed (the Ge-75m contamination bump, and the separate 350-390 keV line), with no
+table, no bandwidth tradeoff, and no new handle kind. Point 1 below (a KDE-table handle
+kind) is not needed for the case this record measured; point 2 (per-point error-reporting
+for `Ppq_NR`/`ER`) is a genuinely separate, still-open idea, but isn't scoped here as a
+record of its own -- revisit in a new record if it's still wanted. The measurements below
+remain an accurate record of what was tried and found at the time.
 
 ## Context
 
