@@ -21,7 +21,11 @@ This uses [emcee](https://emcee.readthedocs.io/) (`pip install emcee` -- not a
 [Fitting](fitting.md#the-parameter-box-step-2) for what the parameter box, `BOUNDS`,
 `prior_bounds`, `check_points()`, and `OutOfBoxError`/`PriorNotCoveredError` mean — the
 rules are identical for MCMC, just enforced through `log_prior` below instead of inline in
-the objective (as [Fitting](fitting.md) does for a point estimate).
+the objective (as [Fitting](fitting.md) does for a point estimate). Both kill the process
+rather than raise a catchable exception (adr/0017) — exactly like `GLConvergenceError`
+(see [Testing goodness of fit](goodness-of-fit.md)), nothing in `log_prior` or `log_prob`
+should try to catch either; have `log_prior` return `-inf` for a point outside the prior
+*before* the likelihood ever gets called, the same way the walkthrough below does.
 
 ```python
 import numpy as np
