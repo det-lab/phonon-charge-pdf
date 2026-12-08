@@ -71,13 +71,31 @@ submodule(Ppq_fort_m) Ppq_fort_s
   ! to happen at construction, before any concurrent evaluation begins,
   ! same requirement PErecoil_set_table_NR/ER used to document.
   integer(c_int), parameter :: max_perecoil_fits = 256
-  ! is_turnon/x_on/w_on: the turnon_times_sum_of_exponentials_plus_const
-  ! family (adr/0016) -- a smooth rising step (modeling a detector's own
-  ! near-threshold trigger/ionization efficiency ramping up) times the
-  ! same sum-of-exponentials-plus-floor shape every other registered fit
-  ! already uses. is_turnon=.false. (the default) is the plain family;
-  ! x_on/w_on are unused then, so a plain fit's registration never has to
-  ! think about this extension.
+  ! x_on/w_on, x0_off/w0_off, e_line/w_line: the composable term
+  ! vocabulary adr/0018 adds on top of the plain sum-of-exponentials-
+  ! plus-floor shape, replacing the single is_turnon boolean adr/0016
+  ! introduced -- each is independently enabled by its own width/weight
+  ! being positive (w_on/w0_off/w_line <= 0 means "not present"), not a
+  ! separate boolean flag per toggle (see PErecoil_fit_register's own
+  ! comment in Ppq_fort_m.f90 for why that sentinel is safe: none of
+  ! these is ever physically meaningful at a non-positive width/weight
+  ! anyway). A plain fit's registration (every width/weight left at its
+  ! default 0) never has to think about any of this.
+  !   turnon:  multiplies the WHOLE sum(a*exp)+C*turnoff by
+  !            0.5*(1+erf((x-x_on)/w_on)) -- adr/0016's near-threshold
+  !            rising step, unchanged in meaning.
+  !   turnoff: multiplies C alone by 0.5*(1-erf((x-x0_off)/w0_off)) --
+  !            adr/0018's falling step, the same mechanism adr/0013's Cf
+  !            ER step-floor investigation used, now in production. A
+  !            non-zero C with no turn-off is never registered (enforced
+  !            Python-side, erecoil_fit.PErecoilFit's constructor): an
+  !            unconditionally flat floor is exactly the never-decays
+  !            case that investigation exists to avoid.
+  !   e_line/w_line: a monoenergetic line, handled by exact collapse
+  !            (adr/0018), NOT as an ordinary density term -- see
+  !            integrate_Ppq's own addition of
+  !            w_line * PpqCondN(e_line, Ep, Eq, pars, is_ER) and this
+  !            record's derivation of why that collapse is exact.
   !
   ! valid_min/valid_max: the Erecoil range this fit is actually
   ! trustworthy over (adr/0016) -- separate from whether the underlying
@@ -92,12 +110,19 @@ submodule(Ppq_fort_m) Ppq_fort_s
   ! expansion is governed by the registered fit's own decay shape, not by
   ! Ep/Eq, so capping it externally isn't the right fix for that
   ! separate question). Defaults (0, huge) are "valid everywhere",
-  ! matching every fit registered before this record existed.
+  ! matching every fit registered before this record existed. A delta
+  ! line's own e_line is checked against this range by the Python layer
+  ! at construction time, not here -- see adr/0018.
   type :: perecoil_fit_t
       real(c_double), allocatable :: a(:), b(:)
-      real(c_double) :: C
-      logical :: is_turnon = .false.
-      real(c_double) :: x_on = 0.0d0, w_on = 1.0d0
+      real(c_double) :: C = 0.0d0
+      real(c_double) :: x_on = 0.0d0, w_on = 0.0d0
+      real(c_double) :: x0_off = 0.0d0, w0_off = 0.0d0
+      real(c_double) :: e_line = 0.0d0, w_line = 0.0d0
+      real(c_double) :: bump_amplitude = 0.0d0, bump_onset = 0.0d0, bump_offset = 0.0d0
+      real(c_double) :: bump_edge_width = 0.0d0, bump_decay_1 = 0.0d0, bump_decay_2 = 0.0d0
+      real(c_double) :: bump_decay_mix = 0.0d0
+      real(c_double) :: gauss_amplitude = 0.0d0, gauss_mu = 0.0d0, gauss_sigma = 0.0d0
       real(c_double) :: valid_min = 0.0d0, valid_max = huge(1.0d0)
   end type perecoil_fit_t
   type(perecoil_fit_t) :: fit_registry(max_perecoil_fits)
@@ -287,13 +312,14 @@ contains
   ! exactly the property adr/0012 needed -- so integrate_Ppq/locate_modes
   ! below have no finite Erecoil range to clip their search window to,
   ! unlike when a registered handle could be a table with a real edge.
-  ! The same holds with x_on/w_on present (adr/0016): erf is smooth and
-  ! bounded everywhere, so multiplying by it doesn't reopen that question.
+  ! The same holds with x_on/w_on or x0_off/w0_off present (adr/0016,
+  ! adr/0018): erf is smooth and bounded everywhere, so multiplying by it
+  ! doesn't reopen that question.
   !
-  ! x_on/w_on are optional, not a second family-specific function, so the
-  ! plain family's call sites (PErecoil_NR_impl/ER_impl below, when
-  ! f%is_turnon is .false.) are unchanged -- present(x_on) is the only
-  ! branch this adds.
+  ! w_on <= 0 disables the turn-on; w0_off <= 0 disables the turn-off --
+  ! sentinels, not a separate present()/optional-argument mechanism (see
+  ! PErecoil_fit_register's own comment in Ppq_fort_m.f90 for why), so
+  ! every call site passes all four unconditionally.
   ! A quiet NaN, same convention region_integral_gl already uses ("invalid
   ! input surfaces as NaN, not a crash") -- factored out here since
   ! PErecoil_NR_impl/ER_impl's own valid-region guard (adr/0016) needs the
@@ -337,21 +363,42 @@ contains
       end if
   end subroutine check_valid_region
 
-  pure function eval_fit(Erecoil, a, b, C, n, x_on, w_on) result(res)
+  pure function eval_fit(Erecoil, a, b, C, n, x_on, w_on, x0_off, w0_off, &
+                        bump_amplitude, bump_onset, bump_offset, bump_edge_width, &
+                        bump_decay_1, bump_decay_2, bump_decay_mix, &
+                        gauss_amplitude, gauss_mu, gauss_sigma) result(res)
       real(c_double), intent(in) :: Erecoil
       integer, intent(in) :: n
       real(c_double), intent(in) :: a(n), b(n)
-      real(c_double), intent(in) :: C
-      real(c_double), intent(in), optional :: x_on, w_on
-      real(c_double) :: res
+      real(c_double), intent(in) :: C, x_on, w_on, x0_off, w0_off
+      real(c_double), intent(in) :: bump_amplitude, bump_onset, bump_offset, bump_edge_width
+      real(c_double), intent(in) :: bump_decay_1, bump_decay_2, bump_decay_mix
+      real(c_double), intent(in) :: gauss_amplitude, gauss_mu, gauss_sigma
+      real(c_double) :: res, c_term, bump_window, bump_decay
 
       if (Erecoil < 0.0d0) then
           res = 0.0d0
           return
       end if
-      res = sum(a * exp(-Erecoil / b)) + C
-      if (present(x_on)) then
-          res = 0.5d0 * (1.0d0 + erf((Erecoil - x_on) / w_on)) * res
+      c_term = C
+      if (w0_off > 0.0d0) c_term = c_term * 0.5d0 * (1.0d0 - erf((Erecoil - x0_off) / w0_off))
+      res = sum(a * exp(-Erecoil / b)) + c_term
+      if (w_on > 0.0d0) res = 0.5d0 * (1.0d0 + erf((Erecoil - x_on) / w_on)) * res
+      ! Added outside the turn-on gate above, same as the Python side's
+      ! _raw_density: a bump models a feature at its own fixed energy,
+      ! physically independent of a near-threshold trigger-efficiency ramp.
+      if (bump_amplitude > 0.0d0) then
+          bump_window = erf((Erecoil - bump_onset) / bump_edge_width) &
+                      - erf((Erecoil - bump_offset) / bump_edge_width)
+          bump_decay = bump_decay_mix * exp(-(Erecoil - bump_offset) / bump_decay_1) &
+                     + (1.0d0 - bump_decay_mix) * exp(-(Erecoil - bump_offset) / bump_decay_2)
+          res = res + bump_amplitude * bump_window * bump_decay
+      end if
+      ! Same reasoning as the bump: a Gaussian line models a real,
+      ! resolution-broadened gamma line at its own fixed energy, added
+      ! outside any turn-on/turn-off gating (adr/0020).
+      if (gauss_amplitude > 0.0d0) then
+          res = res + gauss_amplitude * exp(-0.5d0 * ((Erecoil - gauss_mu) / gauss_sigma)**2)
       end if
   end function eval_fit
 
@@ -374,11 +421,10 @@ contains
                   res = quiet_nan()
                   return
               end if
-              if (f%is_turnon) then
-                  res = eval_fit(Erecoil, f%a, f%b, f%C, size(f%a), f%x_on, f%w_on)
-              else
-                  res = eval_fit(Erecoil, f%a, f%b, f%C, size(f%a))
-              end if
+              res = eval_fit(Erecoil, f%a, f%b, f%C, size(f%a), f%x_on, f%w_on, f%x0_off, f%w0_off, &
+                            f%bump_amplitude, f%bump_onset, f%bump_offset, f%bump_edge_width, &
+                            f%bump_decay_1, f%bump_decay_2, f%bump_decay_mix, &
+                            f%gauss_amplitude, f%gauss_mu, f%gauss_sigma)
           end associate
           return
       end if
@@ -401,26 +447,30 @@ contains
                   res = quiet_nan()
                   return
               end if
-              if (f%is_turnon) then
-                  res = eval_fit(Erecoil, f%a, f%b, f%C, size(f%a), f%x_on, f%w_on)
-              else
-                  res = eval_fit(Erecoil, f%a, f%b, f%C, size(f%a))
-              end if
+              res = eval_fit(Erecoil, f%a, f%b, f%C, size(f%a), f%x_on, f%w_on, f%x0_off, f%w0_off, &
+                            f%bump_amplitude, f%bump_onset, f%bump_offset, f%bump_edge_width, &
+                            f%bump_decay_1, f%bump_decay_2, f%bump_decay_mix, &
+                            f%gauss_amplitude, f%gauss_mu, f%gauss_sigma)
           end associate
           return
       end if
       res = PGa_over_PGb * exp(-Erecoil / PGb) + one_minus_PGa_over_PGd * exp(-Erecoil / PGd)
   end function PErecoil_ER_impl
 
-  ! The only non-pure procedure in this file: copies a/b/C into a new,
-  ! append-only registry slot and returns its index as a handle -- see
-  ! adr/0003-per-instance-perecoil-tables.md for why a handle (not a raw
-  ! pointer, not ambient "current fit" state) and why the registry is
+  ! The only non-pure procedure in this file: copies its arguments into a
+  ! new, append-only registry slot and returns its index as a handle --
+  ! see adr/0003-per-instance-perecoil-tables.md for why a handle (not a
+  ! raw pointer, not ambient "current fit" state) and why the registry is
   ! fixed-capacity rather than grown by reallocation. Call once per fit a
   ! Ppq_compiled/Ppq_densities registers at construction, never
   ! concurrently with another registration (ordinary evaluation calls
   ! elsewhere, by any number of instances/threads, are unaffected either
-  ! way, since they only ever read an already-registered slot).
+  ! way, since they only ever read an already-registered slot). One
+  ! generic entry point for every curated combination (adr/0018),
+  ! replacing the separate plain/turnon registration functions adr/0016
+  ! introduced -- see this procedure's interface comment in
+  ! Ppq_fort_m.f90 for the sentinel convention (w_on/w0_off/w_line <= 0
+  ! means "not present").
   module procedure PErecoil_fit_register
       fit_registry_count = fit_registry_count + 1
       if (fit_registry_count > max_perecoil_fits) &
@@ -431,35 +481,27 @@ contains
           f%a = a
           f%b = b
           f%C = C
+          f%x_on = x_on
+          f%w_on = w_on
+          f%x0_off = x0_off
+          f%w0_off = w0_off
+          f%e_line = e_line
+          f%w_line = w_line
+          f%bump_amplitude = bump_amplitude
+          f%bump_onset = bump_onset
+          f%bump_offset = bump_offset
+          f%bump_edge_width = bump_edge_width
+          f%bump_decay_1 = bump_decay_1
+          f%bump_decay_2 = bump_decay_2
+          f%bump_decay_mix = bump_decay_mix
+          f%gauss_amplitude = gauss_amplitude
+          f%gauss_mu = gauss_mu
+          f%gauss_sigma = gauss_sigma
           f%valid_min = valid_min
           f%valid_max = valid_max
       end associate
       handle = fit_registry_count
   end procedure PErecoil_fit_register
-
-  ! Same registration pattern as PErecoil_fit_register, for the
-  ! turnon_times_sum_of_exponentials_plus_const family (adr/0016) -- a
-  ! separate entry point rather than extra optional arguments on
-  ! PErecoil_fit_register itself, so that function's existing bind(c)
-  ! signature never changes for the plain family's own callers.
-  module procedure PErecoil_turnon_fit_register
-      fit_registry_count = fit_registry_count + 1
-      if (fit_registry_count > max_perecoil_fits) &
-          error stop "PErecoil_turnon_fit_register: exceeded max_perecoil_fits PErecoil fits " // &
-              "registered in this process"
-      associate (f => fit_registry(fit_registry_count))
-          allocate (f%a(n), f%b(n))
-          f%a = a
-          f%b = b
-          f%C = C
-          f%is_turnon = .true.
-          f%x_on = x_on
-          f%w_on = w_on
-          f%valid_min = valid_min
-          f%valid_max = valid_max
-      end associate
-      handle = fit_registry_count
-  end procedure PErecoil_turnon_fit_register
 
   ! Lindhard yield, hot-path form: takes Zfac = Z**(-7/3) precomputed once
   ! per Ppq_NR/Ppq_ER call (by integrate_Ppq) instead of recomputing the Z
@@ -963,10 +1005,44 @@ contains
 
   end function integrate_piecewise
 
-  ! Shared driver for Ppq_NR / Ppq_ER: locate every integrand mode, place an
-  ! integration window around each, merge overlapping windows, and guard
-  ! the window edges.
+  ! Shared driver for Ppq_NR / Ppq_ER: the continuous density from
+  ! integrate_Ppq_continuous, plus a registered fit's own delta line
+  ! (adr/0018), added once here rather than inside that function itself
+  ! -- it has several early returns (the n_modes==0 fallback, the
+  ! predicted-peak-underflows-to-zero case, and its own normal fall-
+  ! through), and a delta's contribution is not part of any of those
+  ! Erecoil-window integrations at all: it is a single, separate
+  ! evaluation of the resolution-convolution piece at the fixed e_line
+  ! (PpqCondN), added on top regardless of which path produced the
+  ! continuous value. This is the right (and only) insertion point for a
+  ! direct per-point caller (Ppq_NR/Ppq_ER). gl_region_pass's own inner
+  ! loop calls integrate_Ppq_continuous instead, deliberately NOT this
+  ! function: adr/0018 measured that sweeping the delta through the
+  ! continuum's own coarse Ep-node spacing disagrees with an independent
+  ! reference by 2-3%, and -- confirmed by a first attempt that counted
+  ! it there AND in full_region_pass's own dedicated delta_region_pass,
+  ! landing at ~2x the correct value -- it is the same quantity computed
+  ! twice, not two different ones, so it must come from exactly one path.
+  ! full_region_pass is that one path for a region integral.
   pure function integrate_Ppq(Ep, Eq, pars, is_ER) result(res)
+      real(c_double), intent(in) :: Ep, Eq
+      type(detector_params_t), intent(in) :: pars
+      logical, intent(in) :: is_ER
+      real(c_double) :: res
+
+      res = integrate_Ppq_continuous(Ep, Eq, pars, is_ER)
+      if (pars%table_handle > 0) then
+          associate (f => fit_registry(pars%table_handle))
+              if (f%w_line > 0.0d0) res = res + f%w_line * PpqCondN(f%e_line, Ep, Eq, pars, is_ER)
+          end associate
+      end if
+  end function integrate_Ppq
+
+  ! The continuous-density part of integrate_Ppq, renamed out of that
+  ! function unchanged (adr/0018) so a registered fit's own delta line
+  ! can be added exactly once, in the thin wrapper above, regardless of
+  ! which of this function's several early returns produced the result.
+  pure function integrate_Ppq_continuous(Ep, Eq, pars, is_ER) result(res)
       real(c_double), intent(in) :: Ep, Eq
       type(detector_params_t), intent(in) :: pars
       logical, intent(in) :: is_ER
@@ -1089,7 +1165,7 @@ contains
           end do
           res = res + tmp
       end do
-  end function integrate_Ppq
+  end function integrate_Ppq_continuous
 
   ! Linear interpolation of ytab(xtab) at x, matching numpy.interp:
   ! clamps to the table's end values outside its range.  xtab must be
@@ -1235,7 +1311,7 @@ contains
               do j = 1, n_ord_eq
                   eq_i   = eq_mid + eq_half * nodes_eq(j)
                   eq_w_i = eq_half * weights_eq(j)
-                  inner  = inner + eq_w_i * integrate_Ppq(ep_i, eq_i, pars, is_ER)
+                  inner  = inner + eq_w_i * integrate_Ppq_continuous(ep_i, eq_i, pars, is_ER)
               end do
           end if
 
@@ -1363,6 +1439,104 @@ contains
       end do
   end function gl_multi_segment_pass
 
+  ! adr/0018's own empirical finding: gl_region_pass's outer Ep-GL-node
+  ! spacing (sized from the *continuous* ridge width) does not reliably
+  ! resolve a registered fit's delta line -- measured ~2-3% disagreement
+  ! against an independent reference (adr/0018_delta_region_integral_
+  ! measurement.py) at the requested epsrel, well outside tolerance. This
+  ! is a dedicated 2D Gauss-Legendre pass instead, windowed in BOTH
+  ! directions (not just Eq, since the delta has no Ep ridge to sweep --
+  ! it is a single deterministic point, not a continuous curve) around
+  ! the line's own (Ep0, Eq0), same mapping build_ridge_table uses and
+  ! same n_window_widths/sigp/sigq convention as the continuum's own
+  ! ridge window. Returns the integral of bare PpqCondN over the box
+  ! (clipped to the window) -- the caller multiplies by w_line, mirroring
+  ! how integrate_Ppq's own per-point delta term is applied.
+  pure function delta_region_pass(ep_min, ep_max, eq_min, eq_max, pars, is_ER, e_line, &
+      n_window_widths, nodes, weights, n_ord) result(res)
+      real(c_double), intent(in) :: ep_min, ep_max, eq_min, eq_max
+      type(detector_params_t), intent(in) :: pars
+      logical, intent(in) :: is_ER
+      real(c_double), intent(in) :: e_line, n_window_widths
+      integer, intent(in) :: n_ord
+      real(c_double), intent(in) :: nodes(n_ord), weights(n_ord)
+      real(c_double) :: res
+
+      real(c_double) :: y_val, ep0, eq0, sp_val, sq_val
+      real(c_double) :: ep_lo, ep_hi, eq_lo, eq_hi
+      real(c_double) :: ep_half, ep_mid, ep_i, ep_w_i, eq_half, eq_mid, eq_i, eq_w_i, inner
+      integer :: i, j
+
+      if (is_ER) then
+          y_val = 1.0d0
+      else
+          y_val = lindhard_yield_zfac(e_line, pars%k, pars%Zfac)
+      end if
+      eq0 = y_val * e_line
+      ep0 = e_line * (1.0d0 + y_val * pars%V / (1000.0d0 * pars%eps))
+      sp_val = sigp(ep0, pars%eps, pars%V, pars%p0, pars%p10)
+      sq_val = sigq(eq0, pars%q0, pars%q10)
+
+      ep_lo = max(ep_min, ep0 - n_window_widths * sp_val)
+      ep_hi = min(ep_max, ep0 + n_window_widths * sp_val)
+      eq_lo = max(eq_min, eq0 - n_window_widths * sq_val)
+      eq_hi = min(eq_max, eq0 + n_window_widths * sq_val)
+
+      res = 0.0d0
+      if (ep_hi <= ep_lo .or. eq_hi <= eq_lo) return
+
+      ep_half = 0.5d0 * (ep_hi - ep_lo)
+      ep_mid  = 0.5d0 * (ep_hi + ep_lo)
+      eq_half = 0.5d0 * (eq_hi - eq_lo)
+      eq_mid  = 0.5d0 * (eq_hi + eq_lo)
+
+      do concurrent (i = 1:n_ord) default(none) reduce(+: res) &
+          shared(nodes, weights, ep_half, ep_mid, eq_half, eq_mid, pars, is_ER, e_line, n_ord) &
+          local(ep_i, ep_w_i, j, eq_i, eq_w_i, inner)
+          ep_i   = ep_mid + ep_half * nodes(i)
+          ep_w_i = ep_half * weights(i)
+          inner = 0.0d0
+          do j = 1, n_ord
+              eq_i   = eq_mid + eq_half * nodes(j)
+              eq_w_i = eq_half * weights(j)
+              inner  = inner + eq_w_i * PpqCondN(e_line, ep_i, eq_i, pars, is_ER)
+          end do
+          res = res + ep_w_i * inner
+      end do
+  end function delta_region_pass
+
+  ! region_integral_gl's own doubling ladder calls this instead of
+  ! gl_multi_segment_pass directly: adds the registered fit's delta
+  ! contribution (if any) at the SAME order as the continuum pass, so the
+  ! existing doubling/convergence machinery verifies both parts together
+  ! rather than needing a second, separate convergence check.
+  pure function full_region_pass(ep_bounds, n_seg, eq_min, eq_max, ep_tab, eq_tab, n_tab, &
+      pars, is_ER, n_window_widths, nodes, weights, n_ord) result(res)
+      integer, intent(in) :: n_seg
+      real(c_double), intent(in) :: ep_bounds(n_seg + 1)
+      real(c_double), intent(in) :: eq_min, eq_max
+      integer, intent(in) :: n_tab
+      real(c_double), intent(in) :: ep_tab(n_tab), eq_tab(n_tab)
+      type(detector_params_t), intent(in) :: pars
+      logical, intent(in) :: is_ER
+      real(c_double), intent(in) :: n_window_widths
+      integer, intent(in) :: n_ord
+      real(c_double), intent(in) :: nodes(n_ord), weights(n_ord)
+      real(c_double) :: res
+
+      res = gl_multi_segment_pass(ep_bounds, n_seg, eq_min, eq_max, ep_tab, eq_tab, n_tab, &
+                                   pars, is_ER, n_window_widths, &
+                                   nodes, weights, n_ord, nodes, weights, n_ord)
+      if (pars%table_handle > 0) then
+          associate (f => fit_registry(pars%table_handle))
+              if (f%w_line > 0.0d0) then
+                  res = res + f%w_line * delta_region_pass(ep_bounds(1), ep_bounds(n_seg + 1), &
+                      eq_min, eq_max, pars, is_ER, f%e_line, n_window_widths, nodes, weights, n_ord)
+              end if
+          end associate
+      end if
+  end function full_region_pass
+
   ! Reject parameter sets the physics model cannot evaluate, up front and
   ! loudly.  The resolution model sigp^2 = p0^2 + (p10^2 - p0^2)(Ep/c)^2
   ! (likewise sigq) goes negative at high energy whenever p10 < p0 (q10 <
@@ -1484,30 +1658,26 @@ contains
       ! resolution made coarse/fine agreement harder to reach, forcing
       ! escalation to a higher Ep order than the matched-order scheme
       ! needed.  Kept both orders equal per level instead.
-      res32 = gl_multi_segment_pass(ep_bounds, n_seg, eq_min, eq_max, ep_tab, eq_tab, n_tab, &
-                                     pars, is_ER, n_window_widths, &
-                                     gl_nodes_32, gl_weights_32, 32, gl_nodes_32, gl_weights_32, 32)
-      res64 = gl_multi_segment_pass(ep_bounds, n_seg, eq_min, eq_max, ep_tab, eq_tab, n_tab, &
-                                     pars, is_ER, n_window_widths, &
-                                     gl_nodes_64, gl_weights_64, 64, gl_nodes_64, gl_weights_64, 64)
+      res32 = full_region_pass(ep_bounds, n_seg, eq_min, eq_max, ep_tab, eq_tab, n_tab, &
+                                pars, is_ER, n_window_widths, gl_nodes_32, gl_weights_32, 32)
+      res64 = full_region_pass(ep_bounds, n_seg, eq_min, eq_max, ep_tab, eq_tab, n_tab, &
+                                pars, is_ER, n_window_widths, gl_nodes_64, gl_weights_64, 64)
       if (gl_converged(res32, res64, epsrel, epsabs)) then
           res = res64
           error_estimate = abs(res64 - res32)
           return
       end if
 
-      res128 = gl_multi_segment_pass(ep_bounds, n_seg, eq_min, eq_max, ep_tab, eq_tab, n_tab, &
-                                      pars, is_ER, n_window_widths, &
-                                      gl_nodes_128, gl_weights_128, 128, gl_nodes_128, gl_weights_128, 128)
+      res128 = full_region_pass(ep_bounds, n_seg, eq_min, eq_max, ep_tab, eq_tab, n_tab, &
+                                 pars, is_ER, n_window_widths, gl_nodes_128, gl_weights_128, 128)
       if (gl_converged(res64, res128, epsrel, epsabs)) then
           res = res128
           error_estimate = abs(res128 - res64)
           return
       end if
 
-      res256 = gl_multi_segment_pass(ep_bounds, n_seg, eq_min, eq_max, ep_tab, eq_tab, n_tab, &
-                                      pars, is_ER, n_window_widths, &
-                                      gl_nodes_256, gl_weights_256, 256, gl_nodes_256, gl_weights_256, 256)
+      res256 = full_region_pass(ep_bounds, n_seg, eq_min, eq_max, ep_tab, eq_tab, n_tab, &
+                                 pars, is_ER, n_window_widths, gl_nodes_256, gl_weights_256, 256)
       if (gl_converged(res128, res256, epsrel, epsabs)) then
           res = res256
           error_estimate = abs(res256 - res128)

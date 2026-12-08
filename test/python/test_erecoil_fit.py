@@ -17,6 +17,7 @@ import sys
 import warnings
 
 import numpy as np
+from scipy.special import erf
 
 # A multi-restart fit deliberately explores parameter combinations that
 # overflow/divide-by-zero in intermediate math -- rejected downstream by the
@@ -28,7 +29,9 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__fi
 sys.path.insert(0, os.path.join(REPO_ROOT, "python"))
 sys.path.insert(0, os.path.join(REPO_ROOT, "python", "cli"))
 from erecoil_fit import (fit_sum_of_exponentials, fit_turnon_times_sum_of_exponentials,
-                         check_fit_against_events, PErecoilFit, _density)
+                         fit_turnoff_const_plus_delta, fit_sum_of_exponentials_plus_bump,
+                         check_fit_against_events, PErecoilFit, _density, _density_bump,
+                         _density_gauss_line)
 from normgrid import OutOfBoxError
 
 failures = []
@@ -135,9 +138,13 @@ except OutOfBoxError:
 check("negative Erecoil still returns 0.0, not a raise", float(fit(-5.0)) == 0.0)
 
 # An explicit, narrower valid region (the Ba-436/445-style case: a fit
-# trained on a truncated subset of its own data).
+# trained on a truncated subset of its own data). C is non-zero (scaled
+# from fit.C, itself non-zero), so adr/0018 requires a turn-off here too
+# -- placed well past erecoil_max, same "negligible within the fit's own
+# range" convention as _default_turnoff_at_edge.
 narrow_fit = PErecoilFit(fit.a * (fit.erecoil_max / 100.0), fit.b, fit.C * (fit.erecoil_max / 100.0),
-                         erecoil_max=100.0, valid_min=10.0, valid_max=90.0)
+                         erecoil_max=100.0, valid_min=10.0, valid_max=90.0,
+                         x0_off=200.0, w0_off=10.0)
 try:
     narrow_fit(50.0)
     check("narrow valid region: evaluating inside [valid_min, valid_max] doesn't raise", True)
@@ -206,6 +213,227 @@ check("turnon fit's default valid_min is 0.0 (modeled from threshold, not discar
 ks_on = check_fit_against_events(fit_on, events_on)
 check("turnon family: check_fit_against_events on a self-consistent sample passes (p > 0.01)",
      ks_on.pvalue > 0.01, detail=f"p={ks_on.pvalue}")
+
+check("fit_sum_of_exponentials attaches a default turn-off at the edge (adr/0018)",
+     fit.x0_off is not None and fit.w0_off is not None)
+check("fit_turnon_times_sum_of_exponentials attaches a default turn-off at the edge too",
+     fit_on.x0_off is not None and fit_on.w0_off is not None)
+
+# --- adr/0018: the mandatory turn-off guardrail, and the delta line ---
+
+check("a non-zero C with no turn-off is rejected at construction",
+     _raises(lambda: PErecoilFit([1.0], [10.0], 1.0, erecoil_max=100.0)))
+check("C == 0 needs no turn-off (unaffected by the guardrail above)",
+     not _raises(lambda: PErecoilFit([1.0], [10.0], 0.0, erecoil_max=100.0)))
+check("x0_off and w0_off must be given together",
+     _raises(lambda: PErecoilFit([1.0], [10.0], 1.0, erecoil_max=100.0, x0_off=50.0)))
+check("e_line and w_line must be given together",
+     _raises(lambda: PErecoilFit([1.0], [10.0], 0.0, erecoil_max=100.0, e_line=50.0)))
+check("e_line outside [valid_min, valid_max] is rejected at construction",
+     _raises(lambda: PErecoilFit([1.0], [10.0], 0.0, erecoil_max=100.0,
+                                 e_line=150.0, w_line=1.0)))
+
+fit_delta_direct = PErecoilFit(np.array([]), np.array([]), 2.0, erecoil_max=100.0,
+                               x0_off=90.0, w0_off=5.0, e_line=50.0, w_line=8.0)
+check("a delta line's normalized weight is a plausible fraction of the raw weight 8.0",
+     0.0 < fit_delta_direct.w_line < 8.0, detail=f"w_line={fit_delta_direct.w_line}")
+check("__call__ evaluates only the continuous part (no density value for the delta)",
+     fit_delta_direct(50.0) == _density(np.asarray(50.0), fit_delta_direct.a, fit_delta_direct.b,
+                                       fit_delta_direct.C, fit_delta_direct.x0_off, fit_delta_direct.w0_off))
+
+# --- fit_turnoff_const_plus_delta: a flat background with a turn-off,
+# plus a line fixed at a known energy, fit against synthetic data ---
+
+rng6 = np.random.default_rng(29)
+W_LINE_TRUE, C_TRUE, X0_OFF_TRUE, W0_OFF_TRUE = 300.0, 4.0, 90.0, 8.0
+xs_bg = np.linspace(0.5, 100.0, 60)
+bin_width = np.full_like(xs_bg, xs_bg[1] - xs_bg[0])
+bg_true = C_TRUE * 0.5 * (1.0 - erf((xs_bg - X0_OFF_TRUE) / W0_OFF_TRUE))
+line_bin = np.argmin(np.abs(xs_bg - 40.0))
+# The events' own line mass below must sit at EXACTLY this bin center,
+# not the nominal 40.0 target -- check_fit_against_events places the
+# model's CDF jump at fit.e_line (a bin center), and a delta's location
+# mismatch of even a fraction of a keV against the events' own point
+# mass produces a KS statistic on the order of the line's whole
+# probability mass, not a small residual (this cost a real debugging
+# session -- do not reintroduce the mismatch).
+E_LINE_TRUE = xs_bg[line_bin]
+counts_bg = bg_true.copy()
+counts_bg[line_bin] += W_LINE_TRUE / bin_width[line_bin]
+counts_bg = np.clip(counts_bg * (1 + rng6.normal(0, 0.03, size=xs_bg.shape)), 1e-9, None)
+raw_n_bg = np.full_like(xs_bg, 500.0)
+
+# events drawn via inverse-CDF sampling from the TRUE background shape,
+# plus a line_frac fraction placed EXACTLY at E_LINE_TRUE -- a true delta
+# line's own self-consistency check needs an exact atom (matching the
+# zero-width assumption the model itself makes), not a resolution-smeared
+# stand-in: check_fit_against_events (adr/0018) handles this by splitting
+# into a continuum-only KS check plus a binomial check of the line's own
+# weight, specifically BECAUSE the classical two-sided KS statistic
+# cannot be applied to the combined CDF when the sample has an exact
+# atom at the model's own jump location (see that function's docstring
+# for the derivation -- not a tie-handling nuance, a real breakdown of
+# its continuity assumption).
+n_events_td = 20000
+xs_grid_td = np.linspace(0.0, 100.0, 20000)
+bg_grid_td = C_TRUE * 0.5 * (1.0 - erf((xs_grid_td - X0_OFF_TRUE) / W0_OFF_TRUE))
+bg_raw_integral_td = np.trapz(bg_grid_td, xs_grid_td)
+line_frac_td = W_LINE_TRUE / (bg_raw_integral_td + W_LINE_TRUE)
+cdf_grid_td = np.cumsum(bg_grid_td)
+cdf_grid_td /= cdf_grid_td[-1]
+rng7 = np.random.default_rng(37)
+is_line_td = rng7.random(n_events_td) < line_frac_td
+events_td = np.where(is_line_td, E_LINE_TRUE,
+                     np.interp(rng7.random(n_events_td), cdf_grid_td, xs_grid_td))
+
+fit_td = fit_turnoff_const_plus_delta(xs_bg, counts_bg, raw_n_bg, bin_width, events_td,
+                                      e_line=xs_bg[line_bin], n_restarts=20, n_seeds=5,
+                                      rng=np.random.default_rng(31))
+check("fit_turnoff_const_plus_delta recovers a positive C",
+     fit_td.C >= 0, detail=f"C={fit_td.C}")
+check("fit_turnoff_const_plus_delta recovers a positive line weight",
+     fit_td.w_line > 0, detail=f"w_line={fit_td.w_line}")
+check("fit_turnoff_const_plus_delta's e_line matches the bin it was given",
+     fit_td.e_line == xs_bg[line_bin])
+ks_td = check_fit_against_events(fit_td, events_td)
+check("fit_turnoff_const_plus_delta: check_fit_against_events on a self-consistent sample passes (p > 0.01)",
+     ks_td.pvalue > 0.01, detail=f"p={ks_td.pvalue}")
+
+# check_fit_against_events's delta split (adr/0018) actually detects a
+# mismatch in EITHER half, not just a happy path that always passes.
+# Built from the same RAW generating parameters as events_td itself
+# (not fit_td's own already-normalized fields -- feeding those back
+# into a fresh PErecoilFit would renormalize them a second time).
+wrong_line_weight = PErecoilFit(np.array([]), np.array([]), C_TRUE, erecoil_max=100.0,
+                                valid_min=0.0, x0_off=X0_OFF_TRUE, w0_off=W0_OFF_TRUE,
+                                e_line=E_LINE_TRUE, w_line=1.0)
+ks_wrong_weight = check_fit_against_events(wrong_line_weight, events_td)
+check("check_fit_against_events rejects a delta fit whose line weight is wrong (p < 0.01)",
+     ks_wrong_weight.pvalue < 0.01, detail=f"p={ks_wrong_weight.pvalue}")
+
+wrong_continuum = PErecoilFit(np.array([]), np.array([]), C_TRUE, erecoil_max=100.0,
+                              valid_min=0.0, x0_off=20.0, w0_off=W0_OFF_TRUE,
+                              e_line=E_LINE_TRUE, w_line=W_LINE_TRUE)
+ks_wrong_continuum = check_fit_against_events(wrong_continuum, events_td)
+check("check_fit_against_events rejects a delta fit whose continuum shape is wrong (p < 0.01)",
+     ks_wrong_continuum.pvalue < 0.01, detail=f"p={ks_wrong_continuum.pvalue}")
+
+# --- bump term (adr/0019, ported from Cf-252 ER's own bump+step-floor
+# family) -- construction/validation, then a full fit against synthetic
+# data generated from a known truth.
+bump_fit = PErecoilFit(np.array([0.5]), np.array([10.0]), 1.0, erecoil_max=100.0,
+                       x0_off=90.0, w0_off=5.0,
+                       bump_amplitude=2.0, bump_onset=40.0, bump_offset=45.0,
+                       bump_edge_width=1.0, bump_decay_1=5.0, bump_decay_2=20.0, bump_decay_mix=0.3)
+check("a bump-carrying fit is positive on a dense grid",
+     bool(np.all(bump_fit(np.linspace(0.0, 100.0, 2000)) > 0)))
+check("bump fields must all be given together",
+     _raises(lambda: PErecoilFit(np.array([0.5]), np.array([10.0]), 1.0, erecoil_max=100.0,
+                                 x0_off=90.0, w0_off=5.0, bump_amplitude=2.0)))
+check("bump_offset must be > bump_onset",
+     _raises(lambda: PErecoilFit(np.array([0.5]), np.array([10.0]), 1.0, erecoil_max=100.0,
+                                 x0_off=90.0, w0_off=5.0,
+                                 bump_amplitude=2.0, bump_onset=40.0, bump_offset=35.0,
+                                 bump_edge_width=1.0, bump_decay_1=5.0, bump_decay_2=20.0,
+                                 bump_decay_mix=0.3)))
+check("bump_decay_mix must fall in [0, 1]",
+     _raises(lambda: PErecoilFit(np.array([0.5]), np.array([10.0]), 1.0, erecoil_max=100.0,
+                                 x0_off=90.0, w0_off=5.0,
+                                 bump_amplitude=2.0, bump_onset=40.0, bump_offset=45.0,
+                                 bump_edge_width=1.0, bump_decay_1=5.0, bump_decay_2=20.0,
+                                 bump_decay_mix=1.5)))
+check("a fit with no bump has bump_amplitude None (absence sentinel)",
+     fit_td.bump_amplitude is None)
+
+rng8 = np.random.default_rng(23)
+A1_BUMP, B1_BUMP, A2_BUMP, B2_BUMP, C_BUMP = 3.0, 8.0, 0.8, 40.0, 0.15
+X0_BUMP, W0_BUMP = 95.0, 0.05 * 95.0
+AMP_BUMP, ONSET_BUMP, OFFSET_BUMP, W_BUMP, D1_BUMP, D2_BUMP, MIX_BUMP = (
+    0.6, 55.0, 62.0, 1.5, 8.0, 25.0, 0.4)
+
+
+def _truth_bump(x):
+    base = _density(x, [A1_BUMP, A2_BUMP], [B1_BUMP, B2_BUMP], C_BUMP, X0_BUMP, W0_BUMP)
+    bump = _density_bump(x, AMP_BUMP, ONSET_BUMP, OFFSET_BUMP, W_BUMP, D1_BUMP, D2_BUMP, MIX_BUMP)
+    return base + bump
+
+
+xs_bump = np.linspace(0.5, 95.0, 70)
+raw_n_bump = np.full_like(xs_bump, 800.0)
+counts_bump = np.clip(_truth_bump(xs_bump) * (1 + rng8.normal(0, 0.02, size=xs_bump.shape)), 1e-9, None)
+
+rng9 = np.random.default_rng(31)
+n_events_bump = 30000
+xs_grid_bump = np.linspace(0.0, 100.0, 40000)
+cdf_grid_bump = np.cumsum(np.clip(_truth_bump(xs_grid_bump), 0, None))
+cdf_grid_bump /= cdf_grid_bump[-1]
+events_bump = np.interp(rng9.random(n_events_bump), cdf_grid_bump, xs_grid_bump)
+
+fit_bump = fit_sum_of_exponentials_plus_bump(xs_bump, counts_bump, raw_n_bump, events_bump,
+                                             n_restarts=25, n_seeds=6, rng=np.random.default_rng(7))
+check("fit_sum_of_exponentials_plus_bump recovers bump_onset within 20%",
+     abs(fit_bump.bump_onset - ONSET_BUMP) < 0.2 * ONSET_BUMP,
+     detail=f"got {fit_bump.bump_onset}, true {ONSET_BUMP}")
+check("fit_sum_of_exponentials_plus_bump recovers bump_offset within 20%",
+     abs(fit_bump.bump_offset - OFFSET_BUMP) < 0.2 * OFFSET_BUMP,
+     detail=f"got {fit_bump.bump_offset}, true {OFFSET_BUMP}")
+check("fit_sum_of_exponentials_plus_bump's x0_off matches erecoil's own max (bin centers, "
+     "the notebook's own convention -- not erecoil_events' own, usually-larger max)",
+     fit_bump.x0_off == float(xs_bump.max()))
+ks_bump = check_fit_against_events(fit_bump, events_bump)
+check("fit_sum_of_exponentials_plus_bump: check_fit_against_events on a self-consistent "
+     "sample passes (p > 0.01)", ks_bump.pvalue > 0.01, detail=f"p={ks_bump.pvalue}")
+
+# --- Gaussian line (adr/0020, ported from Ba-133 ER's own bump+line
+# family) -- construction/validation, then a full fit (bump + Gaussian
+# line together) against synthetic data generated from a known truth.
+gauss_fit = PErecoilFit(np.array([0.5]), np.array([10.0]), 1.0, erecoil_max=100.0,
+                        x0_off=90.0, w0_off=5.0,
+                        bump_amplitude=2.0, bump_onset=40.0, bump_offset=45.0,
+                        bump_edge_width=1.0, bump_decay_1=5.0, bump_decay_2=20.0, bump_decay_mix=0.3,
+                        gauss_amplitude=1.0, gauss_mu=70.0, gauss_sigma=3.0)
+check("a gauss-line-carrying fit is positive on a dense grid",
+     bool(np.all(gauss_fit(np.linspace(0.0, 100.0, 2000)) > 0)))
+check("gauss fields must all be given together",
+     _raises(lambda: PErecoilFit(np.array([0.5]), np.array([10.0]), 1.0, erecoil_max=100.0,
+                                 x0_off=90.0, w0_off=5.0, gauss_amplitude=1.0, gauss_mu=70.0)))
+check("gauss_sigma must be > 0",
+     _raises(lambda: PErecoilFit(np.array([0.5]), np.array([10.0]), 1.0, erecoil_max=100.0,
+                                 x0_off=90.0, w0_off=5.0,
+                                 gauss_amplitude=1.0, gauss_mu=70.0, gauss_sigma=-1.0)))
+check("a fit with no gauss line has gauss_amplitude None (absence sentinel)",
+     fit_td.gauss_amplitude is None)
+
+rng10 = np.random.default_rng(41)
+GAMP, GMU, GSIGMA = 0.5, 65.0, 6.0
+
+
+def _truth_gauss(x):
+    return _truth_bump(x) + _density_gauss_line(x, GAMP, GMU, GSIGMA)
+
+
+xs_gauss = np.linspace(0.5, 95.0, 90)
+raw_n_gauss = np.full_like(xs_gauss, 1200.0)
+counts_gauss = np.clip(_truth_gauss(xs_gauss) * (1 + rng10.normal(0, 0.02, size=xs_gauss.shape)), 1e-9, None)
+
+rng11 = np.random.default_rng(43)
+n_events_gauss = 40000
+xs_grid_gauss = np.linspace(0.0, 100.0, 40000)
+cdf_grid_gauss = np.cumsum(np.clip(_truth_gauss(xs_grid_gauss), 0, None))
+cdf_grid_gauss /= cdf_grid_gauss[-1]
+events_gauss = np.interp(rng11.random(n_events_gauss), cdf_grid_gauss, xs_grid_gauss)
+
+fit_gauss = fit_sum_of_exponentials_plus_bump(xs_gauss, counts_gauss, raw_n_gauss, events_gauss,
+                                              fit_gauss_line=True, gauss_mu_bounds=(55.0, 80.0),
+                                              n_restarts=25, n_seeds=6, rng=np.random.default_rng(13))
+check("fit_sum_of_exponentials_plus_bump(fit_gauss_line=True) recovers gauss_mu within 10%",
+     abs(fit_gauss.gauss_mu - GMU) < 0.1 * GMU, detail=f"got {fit_gauss.gauss_mu}, true {GMU}")
+check("fit_sum_of_exponentials_plus_bump(fit_gauss_line=True) recovers gauss_sigma within 30%",
+     abs(fit_gauss.gauss_sigma - GSIGMA) < 0.3 * GSIGMA,
+     detail=f"got {fit_gauss.gauss_sigma}, true {GSIGMA}")
+ks_gauss = check_fit_against_events(fit_gauss, events_gauss)
+check("fit_sum_of_exponentials_plus_bump(fit_gauss_line=True): check_fit_against_events on a "
+     "self-consistent sample passes (p > 0.01)", ks_gauss.pvalue > 0.01, detail=f"p={ks_gauss.pvalue}")
 
 print()
 if failures:

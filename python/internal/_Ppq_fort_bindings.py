@@ -189,19 +189,25 @@ def _load_library():
 
     # The only state-mutating entry point -- see PErecoil_fit_register
     # below and adr/0003-per-instance-perecoil-tables.md,
-    # adr/0012-perecoil-handles-register-a-fit-not-a-table.md.
+    # adr/0012-perecoil-handles-register-a-fit-not-a-table.md. One
+    # generic entry point for every curated combination (adr/0018),
+    # replacing the separate plain/turnon registration functions adr/0016
+    # introduced.
     _api.PErecoil_fit_register.argtypes = [
-        _DOUBLE_ARR, _DOUBLE_ARR, ctypes.c_int, ctypes.c_double, ctypes.c_double, ctypes.c_double,
+        _DOUBLE_ARR, _DOUBLE_ARR, ctypes.c_int, ctypes.c_double,          # a, b, n, C
+        ctypes.c_double, ctypes.c_double,                                 # x_on, w_on
+        ctypes.c_double, ctypes.c_double,                                 # x0_off, w0_off
+        ctypes.c_double, ctypes.c_double,                                 # e_line, w_line
+        ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double,  # bump_amplitude,
+                                                                           # bump_onset, bump_offset,
+                                                                           # bump_edge_width
+        ctypes.c_double, ctypes.c_double, ctypes.c_double,                # bump_decay_1,
+                                                                           # bump_decay_2, bump_decay_mix
+        ctypes.c_double, ctypes.c_double, ctypes.c_double,                # gauss_amplitude,
+                                                                           # gauss_mu, gauss_sigma
+        ctypes.c_double, ctypes.c_double,                                 # valid_min, valid_max
     ]
     _api.PErecoil_fit_register.restype = ctypes.c_int
-
-    # Same registration pattern, for the turnon_times_sum_of_exponentials_
-    # plus_const family (adr/0016) -- see PErecoil_turnon_fit_register below.
-    _api.PErecoil_turnon_fit_register.argtypes = [
-        _DOUBLE_ARR, _DOUBLE_ARR, ctypes.c_int, ctypes.c_double, ctypes.c_double, ctypes.c_double,
-        ctypes.c_double, ctypes.c_double,
-    ]
-    _api.PErecoil_turnon_fit_register.restype = ctypes.c_int
 
     return _api
 
@@ -422,12 +428,30 @@ def Ppq_region_ER_with_error(ep_min, ep_max, eq_min, eq_max, *,
     return res.value, error_estimate.value
 
 
-def PErecoil_fit_register(a, b, C, valid_min, valid_max):
+def PErecoil_fit_register(a, b, C, x_on, w_on, x0_off, w0_off, e_line, w_line,
+                          bump_amplitude, bump_onset, bump_offset, bump_edge_width,
+                          bump_decay_1, bump_decay_2, bump_decay_mix,
+                          gauss_amplitude, gauss_mu, gauss_sigma, valid_min, valid_max):
     """Register a fitted true-recoil-energy spectrum and return its
-    handle: a, b (each term's amplitude and decay length, same length)
-    and C (the constant floor) -- see erecoil_fit.PErecoilFit.fortran_params
-    for exactly this shape, and that module's own docstring for the
-    convention (adr/0012-perecoil-handles-register-a-fit-not-a-table.md).
+    handle -- see erecoil_fit.PErecoilFit.fortran_params for exactly this
+    shape, and that module's own docstring for the convention
+    (adr/0012-perecoil-handles-register-a-fit-not-a-table.md). One
+    generic entry point for every curated combination (adr/0018,
+    adr/0019, adr/0020), replacing the separate plain/turnon registration
+    functions adr/0016 introduced: a, b (each exponential term's
+    amplitude and decay length, same length -- 0 of them is fine); C (the
+    constant floor); x_on/w_on (turn-on, adr/0016); x0_off/w0_off
+    (turn-off, adr/0018); e_line/w_line (a monoenergetic line, adr/0018);
+    bump_amplitude/bump_onset/bump_offset/bump_edge_width/bump_decay_1/
+    bump_decay_2/bump_decay_mix (an erf-windowed two-exponential "bump",
+    adr/0019); gauss_amplitude/gauss_mu/gauss_sigma (a Gaussian line,
+    adr/0020). A piece that isn't present on a given fit crosses as 0.0 --
+    PErecoil_fit_register's own Fortran-side sentinel convention (any
+    width/weight <= 0 means "not present" -- the bump's own sentinel is
+    bump_amplitude specifically, not bump_decay_mix, which can
+    legitimately be 0.0 on a present bump; the Gaussian line's own
+    sentinel is gauss_amplitude), not a real location anyone should read
+    back out.
     valid_min/valid_max (adr/0016) are the Erecoil range this fit is
     trustworthy over -- pass (0.0, math.inf) for "valid everywhere this
     family stays smooth"; evaluating outside them (via Ppq_NR/ER,
@@ -446,55 +470,45 @@ def PErecoil_fit_register(a, b, C, valid_min, valid_max):
     api = _load_library()
     a = np.ascontiguousarray(np.asarray(a, dtype=np.float64))
     b = np.ascontiguousarray(np.asarray(b, dtype=np.float64))
-    return api.PErecoil_fit_register(a, b, a.size, float(C), float(valid_min), float(valid_max))
-
-
-def PErecoil_turnon_fit_register(a, b, C, x_on, w_on, valid_min, valid_max):
-    """Same as PErecoil_fit_register, for the
-    turnon_times_sum_of_exponentials_plus_const family (adr/0016) -- a, b,
-    C as before, plus x_on/w_on (the fitted turn-on location/width) and
-    valid_min/valid_max (see PErecoil_fit_register's own docstring). See
-    erecoil_fit.fit_turnon_times_sum_of_exponentials for where x_on/w_on
-    come from; nobody hand-types them."""
-    api = _load_library()
-    a = np.ascontiguousarray(np.asarray(a, dtype=np.float64))
-    b = np.ascontiguousarray(np.asarray(b, dtype=np.float64))
-    return api.PErecoil_turnon_fit_register(a, b, a.size, float(C), float(x_on), float(w_on),
-                                            float(valid_min), float(valid_max))
+    return api.PErecoil_fit_register(a, b, a.size, float(C), float(x_on), float(w_on),
+                                     float(x0_off), float(w0_off), float(e_line), float(w_line),
+                                     float(bump_amplitude), float(bump_onset), float(bump_offset),
+                                     float(bump_edge_width), float(bump_decay_1), float(bump_decay_2),
+                                     float(bump_decay_mix),
+                                     float(gauss_amplitude), float(gauss_mu), float(gauss_sigma),
+                                     float(valid_min), float(valid_max))
 
 
 def _load_erecoil_fit(fit, band):
-    """Register fit (PErecoil_fit_register, or PErecoil_turnon_fit_register
-    for the turnon family) and return (fit, handle) -- or (None, 0) if fit
-    is None, meaning the closed form for this band.
+    """Register fit (PErecoil_fit_register) and return (fit, handle) --
+    or (None, 0) if fit is None, meaning the closed form for this band.
 
-    The registered function (plain or turnon) is unconditionally smooth
-    for every Erecoil >= 0, with nothing for a Fortran search window to
-    run off the edge of (adr/0012-perecoil-handles-register-a-fit-not-a-
+    The registered function is unconditionally smooth for every
+    Erecoil >= 0, with nothing for a Fortran search window to run off
+    the edge of (adr/0012-perecoil-handles-register-a-fit-not-a-
     table.md) -- so there is still no construction-time *smoothness*
-    check to make here, regardless of family. That is a separate thing
-    from whether fit is *trustworthy* everywhere it's smooth: fit's own
-    valid_min/valid_max (adr/0016) cross into Fortran right here, as two
-    more registration arguments -- PErecoil_NR_impl/ER_impl return a
-    quiet NaN for any Erecoil >= 0 outside them, directly inside
-    Ppq_NR/ER's own compute path, not just in PErecoilFit.__call__'s
-    Python-side check. This does NOT guard against the quadrature's own
-    adaptive integration window pushing an analysis past a narrower
-    valid_max while chasing a slowly-decaying tail (integrate_Ppq's
-    window expansion is governed by the registered fit's own decay
-    shape, not by any externally-knowable "requested Erecoil range") --
-    that would surface as NaN propagating into a region integral/density
-    result instead, which Ppq_region_NR/ER's own NaN-convergence-failure
-    path (GLConvergenceError) is already set up to catch."""
+    check to make here, regardless of which pieces a fit uses (the one
+    genuinely non-smooth piece, a delta line, is handled by exact
+    collapse, never by evaluating it as an ordinary density -- see
+    adr/0018). That is a separate thing from whether fit is
+    *trustworthy* everywhere it's smooth: fit's own valid_min/valid_max
+    (adr/0016) cross into Fortran right here, as two more registration
+    arguments -- PErecoil_NR_impl/ER_impl return a quiet NaN for any
+    Erecoil >= 0 outside them, directly inside Ppq_NR/ER's own compute
+    path, not just in PErecoilFit.__call__'s Python-side check. This
+    does NOT guard against the quadrature's own adaptive integration
+    window pushing an analysis past a narrower valid_max while chasing a
+    slowly-decaying tail (integrate_Ppq's window expansion is governed
+    by the registered fit's own decay shape, not by any externally-
+    knowable "requested Erecoil range") -- that would surface as NaN
+    propagating into a region integral/density result instead, which
+    Ppq_region_NR/ER's own NaN-convergence-failure path
+    (GLConvergenceError) is already set up to catch."""
     if fit is None:
         return None, 0
     if getattr(fit, "band", "") and fit.band != band:
         raise ValueError(f"PErecoil_fit_{band}: fit's own metadata says band={fit.band!r}")
-    if getattr(fit, "family", None) == "turnon_times_sum_of_exponentials_plus_const":
-        handle = PErecoil_turnon_fit_register(fit.a, fit.b, fit.C, fit.x_on, fit.w_on,
-                                              fit.valid_min, fit.valid_max)
-    else:
-        handle = PErecoil_fit_register(*fit.fortran_params)
+    handle = PErecoil_fit_register(*fit.fortran_params)
     return fit, handle
 
 

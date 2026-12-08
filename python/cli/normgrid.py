@@ -333,20 +333,31 @@ def _erecoil_handle_for(spec):
     out-of-range-query guard (a quiet NaN, not a silently-wrong number)
     the fit's own PErecoilFit.__call__ already gives a Python caller
     poking at it directly. For the turnon_times_sum_of_exponentials_
-    plus_const family, perecoil["x_on"]/["w_on"] are also required and
-    folded into the sha256 recomputation below, matching
-    PErecoilFit.sha256's own (family, a, b, C, [x_on, w_on]) hash exactly."""
+    plus_const family, perecoil["x_on"]/["w_on"] are also required; a
+    turn-off, a delta line (adr/0018), a bump (adr/0019), or a Gaussian
+    line (adr/0020) adds perecoil["x0_off"]/["w0_off"],
+    perecoil["e_line"]/["w_line"], the seven perecoil["bump_..."] fields,
+    or the three perecoil["gauss_..."] fields respectively, independent
+    of family -- all folded into the sha256 recomputation below, matching
+    PErecoilFit.sha256's own hash exactly (family, a, b, C, then
+    whichever of [x_on, w_on] / [x0_off, w0_off] / [e_line, w_line] /
+    the seven bump_... fields / the three gauss_... fields are present,
+    in that order)."""
     perecoil = spec.get("perecoil", {"kind": "closed_form"})
     if perecoil["kind"] == "closed_form":
         return 0
     key = id(spec)
     if key not in _erecoil_handle_cache:
         sys.path.insert(0, _INTERNAL_DIR)
-        from _Ppq_fort_bindings import PErecoil_fit_register, PErecoil_turnon_fit_register
+        from _Ppq_fort_bindings import PErecoil_fit_register
         a = np.asarray(perecoil["a"], dtype=np.float64)
         b = np.asarray(perecoil["b"], dtype=np.float64)
         C = float(perecoil["C"])
         is_turnon = perecoil["family"] == "turnon_times_sum_of_exponentials_plus_const"
+        has_turnoff = "x0_off" in perecoil
+        has_delta = "e_line" in perecoil
+        has_bump = "bump_amplitude" in perecoil
+        has_gauss = "gauss_amplitude" in perecoil
         h = hashlib.sha256()
         h.update(perecoil["family"].encode())
         h.update(a.tobytes())
@@ -354,17 +365,35 @@ def _erecoil_handle_for(spec):
         h.update(np.asarray(C, dtype=np.float64).tobytes())
         if is_turnon:
             h.update(np.asarray([perecoil["x_on"], perecoil["w_on"]], dtype=np.float64).tobytes())
+        if has_turnoff:
+            h.update(np.asarray([perecoil["x0_off"], perecoil["w0_off"]], dtype=np.float64).tobytes())
+        if has_delta:
+            h.update(np.asarray([perecoil["e_line"], perecoil["w_line"]], dtype=np.float64).tobytes())
+        if has_bump:
+            h.update(np.asarray([perecoil["bump_amplitude"], perecoil["bump_onset"],
+                                 perecoil["bump_offset"], perecoil["bump_edge_width"],
+                                 perecoil["bump_decay_1"], perecoil["bump_decay_2"],
+                                 perecoil["bump_decay_mix"]], dtype=np.float64).tobytes())
+        if has_gauss:
+            h.update(np.asarray([perecoil["gauss_amplitude"], perecoil["gauss_mu"],
+                                 perecoil["gauss_sigma"]], dtype=np.float64).tobytes())
         if h.hexdigest() != perecoil["sha256"]:
             raise ValueError(
                 f"this spec's embedded PErecoil fit hashes to sha256={h.hexdigest()}, but the "
                 f"spec itself records sha256={perecoil['sha256']!r} -- the spec file was corrupted "
                 "or hand-edited; regenerate it (make-spec/make-random-spec)")
         valid_min, valid_max = float(perecoil["valid_min"]), float(perecoil["valid_max"])
-        if is_turnon:
-            _erecoil_handle_cache[key] = PErecoil_turnon_fit_register(
-                a, b, C, float(perecoil["x_on"]), float(perecoil["w_on"]), valid_min, valid_max)
-        else:
-            _erecoil_handle_cache[key] = PErecoil_fit_register(a, b, C, valid_min, valid_max)
+        x_on, w_on = (perecoil["x_on"], perecoil["w_on"]) if is_turnon else (0.0, 0.0)
+        x0_off, w0_off = (perecoil["x0_off"], perecoil["w0_off"]) if has_turnoff else (0.0, 0.0)
+        e_line, w_line = (perecoil["e_line"], perecoil["w_line"]) if has_delta else (0.0, 0.0)
+        bump_fields = (tuple(perecoil[f"bump_{k}"] for k in
+                            ("amplitude", "onset", "offset", "edge_width", "decay_1", "decay_2", "decay_mix"))
+                      if has_bump else (0.0,) * 7)
+        gauss_fields = (tuple(perecoil[f"gauss_{k}"] for k in ("amplitude", "mu", "sigma"))
+                       if has_gauss else (0.0,) * 3)
+        _erecoil_handle_cache[key] = PErecoil_fit_register(
+            a, b, C, x_on, w_on, x0_off, w0_off, e_line, w_line, *bump_fields, *gauss_fields,
+            valid_min, valid_max)
     return _erecoil_handle_cache[key]
 
 
@@ -874,16 +903,23 @@ def _perecoil_from_fit_json(path):
     ..., "valid_max": ...} (family/detector/calibration_source/source/
     valid_min/valid_max optional; "x_on"/"w_on" also optional, required
     only if "family" is "turnon_times_sum_of_exponentials_plus_const" --
-    see adr/0016-perecoil-valid-region-and-turnon-family.md) -- and return
-    its own perecoil_identity(). A fit has no dedicated file format of its own
-    (unlike the table this used to be: a fit is 2*n+1 numbers, not worth
-    one -- adr/0012-perecoil-handles-register-a-fit-not-a-table.md); this
-    is deliberately the plainest thing that can hold them. `a`/`b`/`C`
-    here are the RAW (pre-normalization) fit coefficients and the Erecoil
-    range they were fit over -- exactly erecoil_fit.fit_sum_of_exponentials'
-    own return value's shape, not the already-normalized output of
-    perecoil_identity() (constructing a PErecoilFit always re-normalizes;
-    doing that to already-normalized coefficients would be wrong)."""
+    see adr/0016-perecoil-valid-region-and-turnon-family.md; "x0_off"/
+    "w0_off" (a turn-off, required together if "C" is non-zero),
+    "e_line"/"w_line" (a single monoenergetic line, required together),
+    the seven "bump_..." fields (an erf-windowed two-exponential bump,
+    required together -- adr/0019), and the three "gauss_..." fields (a
+    Gaussian line, required together -- adr/0020) are independent
+    optional additions on top -- see adr/0018) -- and return its own
+    perecoil_identity(). A fit has no dedicated file format of its own
+    (unlike the table this used to be: a fit is a handful of numbers, not
+    worth one -- adr/0012-perecoil-handles-register-a-fit-not-a-
+    table.md); this is deliberately the plainest thing that can hold
+    them. `a`/`b`/`C` here are the RAW (pre-normalization) fit
+    coefficients and the Erecoil range they were fit over -- exactly
+    erecoil_fit.fit_sum_of_exponentials' own return value's shape, not
+    the already-normalized output of perecoil_identity() (constructing a
+    PErecoilFit always re-normalizes; doing that to already-normalized
+    coefficients would be wrong)."""
     if path is None:
         return {"kind": "closed_form"}
     sys.path.insert(0, _PYTHON_DIR)
@@ -891,7 +927,11 @@ def _perecoil_from_fit_json(path):
     with open(path) as f:
         spec = json.load(f)
     kwargs = {k: spec[k] for k in ("detector", "calibration_source", "source", "family", "band",
-                                  "valid_min", "valid_max", "x_on", "w_on") if k in spec}
+                                  "valid_min", "valid_max", "x_on", "w_on",
+                                  "x0_off", "w0_off", "e_line", "w_line",
+                                  "bump_amplitude", "bump_onset", "bump_offset", "bump_edge_width",
+                                  "bump_decay_1", "bump_decay_2", "bump_decay_mix",
+                                  "gauss_amplitude", "gauss_mu", "gauss_sigma") if k in spec}
     fit = PErecoilFit(spec["a"], spec["b"], spec["C"], erecoil_max=spec["erecoil_max"], **kwargs)
     return fit.perecoil_identity()
 
