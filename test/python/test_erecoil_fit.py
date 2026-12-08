@@ -452,6 +452,13 @@ check("load_fit by explicit path matches load_fit by registry name (same sha256)
 check("load_fit raises FileNotFoundError for an unknown name",
      _raises(lambda: load_fit("not_a_real_detector"), exc=FileNotFoundError))
 
+fit_nr = load_fit("402_NR_Cf")
+check("load_fit resolves an NR turn-on-family registry entry too (adr/0016)",
+     (fit_nr.detector, fit_nr.band, fit_nr.calibration_source, fit_nr.family)
+     == ("402", "NR", "Cf-252", "turnon_times_sum_of_exponentials_plus_const"))
+check("load_fit's reconstructed NR fit keeps its own x_on/w_on",
+     fit_nr.x_on is not None and fit_nr.w_on is not None)
+
 with open(os.path.join(REPO_ROOT, "python", "erecoil_fits", "432_ER_Ba.json")) as _f:
     _identity_432 = json.load(_f)
 check("from_identity rejects a kind other than 'fit'",
