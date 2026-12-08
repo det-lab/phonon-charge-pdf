@@ -44,13 +44,21 @@ jobs:
             version: 21
 
           # https://hub.docker.com/r/snowstep/llvm/tags
+          #
+          # -fPIC: unlike every other Linux row here, this flang build does
+          # not default to position-independent code -- without it, linking
+          # libphonon_charge_pdf.so fails with "relocation R_X86_64_PC32
+          # against symbol `fit_registry` can not be used when making a
+          # shared object".
           - os: ubuntu-24.04
             compiler: flang
             version: latest
+            extra_flags: -fPIC
             container: snowstep/llvm:noble
           - os: ubuntu-22.04
             compiler: flang
             version: latest
+            extra_flags: -fPIC
             container: snowstep/llvm:jammy
 
           # https://hub.docker.com/r/phhargrove/llvm-flang/tags
