@@ -1,0 +1,26 @@
+{
+  "kind": "fit",
+  "family": "turnon_times_sum_of_exponentials_plus_const",
+  "formula": "density(Erecoil) = (0.5*(1 + erf((Erecoil - x_on) / w_on))) * (sum(a[i] * exp(-Erecoil / b[i]) for i in range(len(a))) + C)",
+  "a": [
+    0.012862261933352973,
+    0.0864828577301016
+  ],
+  "b": [
+    34.97452950972266,
+    12.764230791769425
+  ],
+  "C": 3.582986595853464e-06,
+  "sha256": "6dd2d0840db2037a5f0141ed68d5ae31e58bfc10280da8783f39f8756900fd80",
+  "detector": "413",
+  "calibration_source": "Cf-252",
+  "source": "cf_nr_turnon_refit.py (adr/0016 real 14-detector refit)",
+  "valid_min": 0.0,
+  "valid_max": 1102.11091684,
+  "x_on": 7.44942990665608,
+  "w_on": 4.0792422061125295,
+  "x0_off": 2204.22183368,
+  "w0_off": 110.21109168400001,
+  "band": "NR",
+  "chi2_dof": 0.9487772615167923
+}
