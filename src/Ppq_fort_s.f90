@@ -349,17 +349,21 @@ contains
   pure subroutine check_valid_region(x, pars)
       real(c_double), intent(in) :: x
       type(detector_params_t), intent(in) :: pars
+      type(perecoil_fit_t) :: f
 
       if (pars%table_handle > 0) then
-          associate (f => fit_registry(pars%table_handle))
-              if (x < f%valid_min .or. x > f%valid_max) &
-                  error stop "integrate_Ppq: a PErecoil evaluation this analysis actually needs " // &
-                      "(a located mode, or the full-range fallback's own upper bound) landed " // &
-                      "outside this fit's registered valid region -- this fit does not cover the " // &
-                      "Erecoil range this analysis needs. Rebuild the analysis region, or refit " // &
-                      "this detector over a wider/different range, before trusting any result " // &
-                      "(MCMC, table-building, or otherwise) that used it."
-          end associate
+          ! A genuine local copy, not `associate`: associating a name with a
+          ! SAVE'd (module-level) variable inside a pure procedure is flagged
+          ! by flang (correctly, per the standard) even though the equivalent
+          ! copy below is fine.
+          f = fit_registry(pars%table_handle)
+          if (x < f%valid_min .or. x > f%valid_max) &
+              error stop "integrate_Ppq: a PErecoil evaluation this analysis actually needs " // &
+                  "(a located mode, or the full-range fallback's own upper bound) landed " // &
+                  "outside this fit's registered valid region -- this fit does not cover the " // &
+                  "Erecoil range this analysis needs. Rebuild the analysis region, or refit " // &
+                  "this detector over a wider/different range, before trusting any result " // &
+                  "(MCMC, table-building, or otherwise) that used it."
       end if
   end subroutine check_valid_region
 
@@ -414,18 +418,20 @@ contains
       real(c_double), parameter :: PNd = 23.71789286d0
       real(c_double), parameter :: PNa_over_PNb   = PNa / PNb
       real(c_double), parameter :: one_minus_PNa_over_PNd = (1.0d0 - PNa) / PNd
+      type(perecoil_fit_t) :: f
 
       if (table_handle > 0) then
-          associate (f => fit_registry(table_handle))
-              if (Erecoil >= 0.0d0 .and. (Erecoil < f%valid_min .or. Erecoil > f%valid_max)) then
-                  res = quiet_nan()
-                  return
-              end if
-              res = eval_fit(Erecoil, f%a, f%b, f%C, size(f%a), f%x_on, f%w_on, f%x0_off, f%w0_off, &
-                            f%bump_amplitude, f%bump_onset, f%bump_offset, f%bump_edge_width, &
-                            f%bump_decay_1, f%bump_decay_2, f%bump_decay_mix, &
-                            f%gauss_amplitude, f%gauss_mu, f%gauss_sigma)
-          end associate
+          ! A genuine local copy, not `associate` -- see check_valid_region's
+          ! own comment on this.
+          f = fit_registry(table_handle)
+          if (Erecoil >= 0.0d0 .and. (Erecoil < f%valid_min .or. Erecoil > f%valid_max)) then
+              res = quiet_nan()
+              return
+          end if
+          res = eval_fit(Erecoil, f%a, f%b, f%C, size(f%a), f%x_on, f%w_on, f%x0_off, f%w0_off, &
+                        f%bump_amplitude, f%bump_onset, f%bump_offset, f%bump_edge_width, &
+                        f%bump_decay_1, f%bump_decay_2, f%bump_decay_mix, &
+                        f%gauss_amplitude, f%gauss_mu, f%gauss_sigma)
           return
       end if
       res = PNa_over_PNb * exp(-Erecoil / PNb) + one_minus_PNa_over_PNd * exp(-Erecoil / PNd)
@@ -440,18 +446,20 @@ contains
       real(c_double), parameter :: PGd = 279.552394d0
       real(c_double), parameter :: PGa_over_PGb   = PGa / PGb
       real(c_double), parameter :: one_minus_PGa_over_PGd = (1.0d0 - PGa) / PGd
+      type(perecoil_fit_t) :: f
 
       if (table_handle > 0) then
-          associate (f => fit_registry(table_handle))
-              if (Erecoil >= 0.0d0 .and. (Erecoil < f%valid_min .or. Erecoil > f%valid_max)) then
-                  res = quiet_nan()
-                  return
-              end if
-              res = eval_fit(Erecoil, f%a, f%b, f%C, size(f%a), f%x_on, f%w_on, f%x0_off, f%w0_off, &
-                            f%bump_amplitude, f%bump_onset, f%bump_offset, f%bump_edge_width, &
-                            f%bump_decay_1, f%bump_decay_2, f%bump_decay_mix, &
-                            f%gauss_amplitude, f%gauss_mu, f%gauss_sigma)
-          end associate
+          ! A genuine local copy, not `associate` -- see check_valid_region's
+          ! own comment on this.
+          f = fit_registry(table_handle)
+          if (Erecoil >= 0.0d0 .and. (Erecoil < f%valid_min .or. Erecoil > f%valid_max)) then
+              res = quiet_nan()
+              return
+          end if
+          res = eval_fit(Erecoil, f%a, f%b, f%C, size(f%a), f%x_on, f%w_on, f%x0_off, f%w0_off, &
+                        f%bump_amplitude, f%bump_onset, f%bump_offset, f%bump_edge_width, &
+                        f%bump_decay_1, f%bump_decay_2, f%bump_decay_mix, &
+                        f%gauss_amplitude, f%gauss_mu, f%gauss_sigma)
           return
       end if
       res = PGa_over_PGb * exp(-Erecoil / PGb) + one_minus_PGa_over_PGd * exp(-Erecoil / PGd)
@@ -1029,12 +1037,14 @@ contains
       type(detector_params_t), intent(in) :: pars
       logical, intent(in) :: is_ER
       real(c_double) :: res
+      type(perecoil_fit_t) :: f
 
       res = integrate_Ppq_continuous(Ep, Eq, pars, is_ER)
       if (pars%table_handle > 0) then
-          associate (f => fit_registry(pars%table_handle))
-              if (f%w_line > 0.0d0) res = res + f%w_line * PpqCondN(f%e_line, Ep, Eq, pars, is_ER)
-          end associate
+          ! A genuine local copy, not `associate` -- see check_valid_region's
+          ! own comment on this.
+          f = fit_registry(pars%table_handle)
+          if (f%w_line > 0.0d0) res = res + f%w_line * PpqCondN(f%e_line, Ep, Eq, pars, is_ER)
       end if
   end function integrate_Ppq
 
@@ -1523,17 +1533,19 @@ contains
       integer, intent(in) :: n_ord
       real(c_double), intent(in) :: nodes(n_ord), weights(n_ord)
       real(c_double) :: res
+      type(perecoil_fit_t) :: f
 
       res = gl_multi_segment_pass(ep_bounds, n_seg, eq_min, eq_max, ep_tab, eq_tab, n_tab, &
                                    pars, is_ER, n_window_widths, &
                                    nodes, weights, n_ord, nodes, weights, n_ord)
       if (pars%table_handle > 0) then
-          associate (f => fit_registry(pars%table_handle))
-              if (f%w_line > 0.0d0) then
-                  res = res + f%w_line * delta_region_pass(ep_bounds(1), ep_bounds(n_seg + 1), &
-                      eq_min, eq_max, pars, is_ER, f%e_line, n_window_widths, nodes, weights, n_ord)
-              end if
-          end associate
+          ! A genuine local copy, not `associate` -- see check_valid_region's
+          ! own comment on this.
+          f = fit_registry(pars%table_handle)
+          if (f%w_line > 0.0d0) then
+              res = res + f%w_line * delta_region_pass(ep_bounds(1), ep_bounds(n_seg + 1), &
+                  eq_min, eq_max, pars, is_ER, f%e_line, n_window_widths, nodes, weights, n_ord)
+          end if
       end if
   end function full_region_pass
 
