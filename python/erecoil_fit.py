@@ -129,6 +129,7 @@ failed Gauss-Legendre doubling.
 """
 
 import hashlib
+import json
 import os
 import sys
 
@@ -144,11 +145,12 @@ KstestResult = collections.namedtuple("KstestResult", ["statistic", "pvalue"])
 
 __all__ = ["PErecoilFit", "fit_sum_of_exponentials", "fit_turnon_times_sum_of_exponentials",
           "fit_turnoff_const_plus_delta", "fit_sum_of_exponentials_plus_bump",
-          "check_fit_against_events", "FAMILY_FORMULAS",
+          "check_fit_against_events", "FAMILY_FORMULAS", "load_fit",
           "CF252_BIEXPONENTIAL_NR", "CF252_BIEXPONENTIAL_ER"]
 
 _PYTHON_DIR = os.path.dirname(os.path.abspath(__file__))
 _CLI_DIR = os.path.join(_PYTHON_DIR, "cli")
+_ERECOIL_FITS_DIR = os.path.join(_PYTHON_DIR, "erecoil_fits")
 
 # One entry per supported family, written once and reused verbatim by
 # every fit of that family's own perecoil_identity() -- documentation
@@ -634,6 +636,110 @@ class PErecoilFit:
             identity["gauss_mu"] = self.gauss_mu
             identity["gauss_sigma"] = self.gauss_sigma
         return identity
+
+    @classmethod
+    def from_identity(cls, identity):
+        """Reconstruct a PErecoilFit directly from a perecoil_identity()
+        dict (or a load_fit()-style registry file's own superset of one --
+        see that function) -- the already-normalized a/b/C/... shape, not
+        the raw, not-yet-normalized shape the constructor itself expects.
+
+        This deliberately does NOT go through __init__: these numbers
+        already integrate to 1 over whatever erecoil_max produced them
+        (erecoil_max itself is never read again after __init__ returns,
+        so it isn't reconstructed here -- valid_max stands in for it,
+        harmlessly, if anything ever asks), so re-normalizing them through
+        the constructor's own raw_norm division would silently perturb
+        every coefficient by a quadrature-tolerance-sized amount and
+        invalidate the sha256 recorded alongside them. Mirrors
+        normgrid.py's own _erecoil_handle_for, which does the identical
+        sha256-check-then-use-directly dance inline for a table spec's own
+        embedded `perecoil` dict -- but returns a real PErecoilFit object
+        here instead of a bare Fortran handle, so the same loaded fit can
+        also be called directly, raise its own OutOfBoxError, or seed
+        erecoil_table.PErecoilTable.from_fit for sampling.
+
+        Raises ValueError if identity["sha256"] doesn't match what these
+        fields actually hash to (a corrupted/hand-edited file) or if
+        identity["kind"] isn't "fit"."""
+        if identity.get("kind") != "fit":
+            raise ValueError(f"from_identity expects a 'fit'-kind identity, got "
+                             f"kind={identity.get('kind')!r}")
+        self = cls.__new__(cls)
+        family = identity["family"]
+        is_turnon = family == "turnon_times_sum_of_exponentials_plus_const"
+        has_turnoff = "x0_off" in identity
+        has_delta = "e_line" in identity
+        has_bump = "bump_amplitude" in identity
+        has_gauss = "gauss_amplitude" in identity
+
+        self.family = family
+        self.a = np.asarray(identity["a"], dtype=np.float64)
+        self.b = np.asarray(identity["b"], dtype=np.float64)
+        self.C = float(identity["C"])
+        self.x_on, self.w_on = (identity["x_on"], identity["w_on"]) if is_turnon else (None, None)
+        self.x0_off, self.w0_off = (
+            (identity["x0_off"], identity["w0_off"]) if has_turnoff else (None, None))
+        self.e_line, self.w_line = (
+            (identity["e_line"], identity["w_line"]) if has_delta else (None, None))
+        if has_bump:
+            self.bump_amplitude = identity["bump_amplitude"]
+            self.bump_onset = identity["bump_onset"]
+            self.bump_offset = identity["bump_offset"]
+            self.bump_edge_width = identity["bump_edge_width"]
+            self.bump_decay_1 = identity["bump_decay_1"]
+            self.bump_decay_2 = identity["bump_decay_2"]
+            self.bump_decay_mix = identity["bump_decay_mix"]
+        else:
+            (self.bump_amplitude, self.bump_onset, self.bump_offset, self.bump_edge_width,
+             self.bump_decay_1, self.bump_decay_2, self.bump_decay_mix) = (None,) * 7
+        if has_gauss:
+            self.gauss_amplitude = identity["gauss_amplitude"]
+            self.gauss_mu = identity["gauss_mu"]
+            self.gauss_sigma = identity["gauss_sigma"]
+        else:
+            self.gauss_amplitude, self.gauss_mu, self.gauss_sigma = None, None, None
+        self.valid_min, self.valid_max = float(identity["valid_min"]), float(identity["valid_max"])
+        self.erecoil_max = self.valid_max
+        self.detector = identity.get("detector", "")
+        self.band = identity.get("band", "")
+        self.calibration_source = identity.get("calibration_source", "")
+        self.source = identity.get("source", "")
+        self.chi2_dof = identity.get("chi2_dof")
+        self.is_closed_form = False
+
+        if self.sha256 != identity["sha256"]:
+            raise ValueError(
+                f"this identity's own fields hash to sha256={self.sha256}, but it records "
+                f"sha256={identity['sha256']!r} -- the file was corrupted or hand-edited; "
+                "regenerate it from the fit that produced it")
+        return self
+
+
+def load_fit(name_or_path):
+    """Load a PErecoilFit by registry name (resolved against this
+    project's own committed python/erecoil_fits/<name>.json, e.g.
+    load_fit("432_ER_Ba") -- same <detector>_<band>_<short source tag>
+    naming convention erecoil_tables/ already uses) or an explicit path
+    to any JSON file in the same perecoil_identity()-plus-band shape.
+
+    One name, one file, one PErecoilFit either way -- usable directly for
+    integration (fit.fortran_params -> PErecoil_fit_register) and, via
+    erecoil_table.PErecoilTable.from_fit(fit), for sampling too, so both
+    paths are guaranteed to draw from the exact same registered
+    coefficients rather than two independently-specified sources for
+    "the same" detector/band."""
+    path = name_or_path
+    if not os.path.isfile(path):
+        candidate = os.path.join(_ERECOIL_FITS_DIR, f"{name_or_path}.json")
+        if not os.path.isfile(candidate):
+            raise FileNotFoundError(
+                f"no such PErecoil fit {name_or_path!r}: not a file, and no {candidate!r} "
+                "in the registry")
+        path = candidate
+    with open(path) as f:
+        identity = json.load(f)
+    return PErecoilFit.from_identity(identity)
 
 
 # The library's own closed-form biexponentials (src/Ppq_fort_s.f90's
