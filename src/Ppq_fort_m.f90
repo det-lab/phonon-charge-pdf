@@ -93,7 +93,10 @@ module Ppq_fort_m
     real(c_double) :: res
   end function PErecoil_ER
 
-  module function PErecoil_fit_register(a, b, n, C, valid_min, valid_max) result(handle) &
+  module function PErecoil_fit_register(a, b, n, C, x_on, w_on, x0_off, w0_off, &
+      e_line, w_line, bump_amplitude, bump_onset, bump_offset, bump_edge_width, &
+      bump_decay_1, bump_decay_2, bump_decay_mix, gauss_amplitude, gauss_mu, gauss_sigma, &
+      valid_min, valid_max) result(handle) &
       bind(c, name="PErecoil_fit_register")
     !! Register a fitted true-recoil-energy spectrum and get back a
     !! **handle** -- that's `handle`, this function's *return value*
@@ -102,27 +105,82 @@ module Ppq_fort_m
     !! closed-form spectrum instead), to Ppq_NR/ER, Ppq_vector_NR/ER, or
     !! Ppq_region_NR/ER(_with_error) to evaluate against this fit.
     !!
-    !! The spectrum is a sum of `n` exponentials plus a constant floor:
+    !! One generic entry point for every curated combination this library
+    !! supports (adr/0018-composable-perecoil-terms-and-delta-line.md,
+    !! adr/0019's own bump term, adr/0020's own Gaussian line), replacing
+    !! the separate PErecoil_fit_register/PErecoil_turnon_fit_register
+    !! pair adr/0016 introduced -- deliberately still a *small, curated*
+    !! vocabulary, not an arbitrary user-specified function (adr/0012):
+    !! every piece is independently vetted and globally smooth (erf
+    !! included -- smooth and bounded everywhere), and a delta line is
+    !! handled by exact collapse (see PpqCondN), never as an ordinary
+    !! density value. The full spectrum:
     !!
-    !! `density(Erecoil) = sum(a(i) * exp(-Erecoil / b(i)), i=1..n) + C`
+    !! `density(Erecoil) = turnon(Erecoil) * (sum(a(i)*exp(-Erecoil/b(i)), i=1..n)`
+    !! `                                       + C * turnoff(Erecoil))`
+    !! `                    + bump(Erecoil) + gauss_line(Erecoil)`
+    !! `                    + w_line * delta(Erecoil - e_line)`
     !!
-    !! -- deliberately a *small, curated* family, not an arbitrary
-    !! user-specified function: every term is globally smooth (no local
-    !! structure at any scale), which is the actual property this
-    !! library's quadrature needs (see
-    !! adr/0012-perecoil-handles-register-a-fit-not-a-table.md). A
-    !! PCHIP-interpolated or smoothed *table* built from real calibration
-    !! data does not have that property, and was found to introduce a
-    !! parameter-dependent Gauss-Legendre precision floor near the phonon
-    !! resolution model's degenerate edge (p10 -> p0) -- this replaces
-    !! that table-registration path entirely (adr/0003's handle pattern
-    !! stays; what a handle now points at changes).
+    !! where `turnon(x) = 0.5*(1 + erf((x-x_on)/w_on))` if `w_on > 0`,
+    !! else 1 (no turn-on); `turnoff(x) = 0.5*(1 - erf((x-x0_off)/w0_off))`
+    !! if `w0_off > 0`, else 1 (no turn-off); the delta term is included
+    !! if `w_line > 0`, else omitted; `bump(x)` (adr/0019) is included if
+    !! `bump_amplitude > 0`, else omitted (see below), and is added outside
+    !! any turn-on gating -- a bump models a feature at its own fixed
+    !! energy, physically independent of a near-threshold trigger-
+    !! efficiency ramp; `gauss_line(x)` (adr/0020) is included if
+    !! `gauss_amplitude > 0`, else omitted (see below), likewise added
+    !! outside any turn-on/turn-off gating. No separate boolean flags:
+    !! each modifier/delta/bump/gauss_line is enabled by its own
+    !! width/weight being positive, the same sentinel convention
+    !! throughout, since a non-positive width or a zero-weight
+    !! line/bump/gauss_line is never physically meaningful on its own --
+    !! nothing is lost by using it as "disabled" instead of a fourth
+    !! argument per toggle.
     !!
     !! Arguments, concretely:
     !!
-    !! - `n`: number of exponential terms, i.e. `size(a) == size(b)`.
-    !! - `a(n)`, `b(n)`: each term's amplitude and decay length (keV).
-    !! - `C`: the constant floor.
+    !! - `n`: number of exponential terms, i.e. `size(a) == size(b)`
+    !!   (0 is fine: no exponential terms at all, e.g. a pure
+    !!   turnoff-const-plus-delta spectrum).
+    !! - `a(n)`, `b(n)`: each exponential term's amplitude and decay
+    !!   length (keV).
+    !! - `C`: the constant floor (0 if unused).
+    !! - `x_on`, `w_on`: turn-on location/width -- `w_on <= 0` disables it.
+    !!   A **non-zero `C` with no turn-off is never registered** at the
+    !!   Python layer (erecoil_fit.PErecoilFit's own construction-time
+    !!   guardrail): an unconditionally flat floor is exactly the
+    !!   never-decays case adr/0013's Cf ER step-floor investigation (and
+    !!   this record) exist to avoid -- the compiled quadrature's own
+    !!   adaptive window expansion would chase it indefinitely. `C == 0`
+    !!   needs no turn-off (a zero term contributes nothing regardless).
+    !! - `x0_off`, `w0_off`: turn-off location/width, multiplying `C`
+    !!   only (not the exponential terms) -- `w0_off <= 0` disables it.
+    !! - `e_line`, `w_line`: a monoenergetic line's energy (keV) and its
+    !!   **already-normalized** probability weight -- `w_line <= 0`
+    !!   disables it (no delta line). Not an ordinary density term: see
+    !!   PpqCondN and this record's own exact-collapse derivation.
+    !! - `bump_amplitude`, `bump_onset`, `bump_offset`, `bump_edge_width`,
+    !!   `bump_decay_1`, `bump_decay_2`, `bump_decay_mix` (adr/0019): an
+    !!   erf-windowed two-exponential "bump" --
+    !!   `bump_amplitude * (erf((x-bump_onset)/bump_edge_width) -`
+    !!   `erf((x-bump_offset)/bump_edge_width)) *`
+    !!   `(bump_decay_mix*exp(-(x-bump_offset)/bump_decay_1) +`
+    !!   `(1-bump_decay_mix)*exp(-(x-bump_offset)/bump_decay_2))` --
+    !!   `bump_amplitude <= 0` disables it (no bump; the other six are then
+    !!   unused). Unlike the delta line, this is a genuinely continuous
+    !!   term, evaluated by the ordinary quadrature machinery (eval_fit),
+    !!   never an exact collapse. Ported from Cf-252 ER's own bump+step-
+    !!   floor family -- see the Python-side fit module's own docstring.
+    !! - `gauss_amplitude`, `gauss_mu`, `gauss_sigma` (adr/0020): a
+    !!   Gaussian line -- `gauss_amplitude * exp(-0.5*((x-gauss_mu)/`
+    !!   `gauss_sigma)**2)` -- `gauss_amplitude <= 0` disables it (no
+    !!   Gaussian line; `gauss_mu`/`gauss_sigma` are then unused). Like the
+    !!   bump, a genuinely continuous term through the ordinary quadrature
+    !!   machinery, never an exact collapse. Ported from Ba-133 ER's own
+    !!   bump+line family -- a real, resolution-broadened gamma line
+    !!   (distinct from `e_line`/`w_line`'s own exact-delta mechanism, used
+    !!   for a line narrow enough to be treated as exactly monoenergetic).
     !! - `valid_min`, `valid_max`: the Erecoil range (keV) this fit is
     !!   actually trustworthy over (adr/0016-perecoil-valid-region-and-
     !!   turnon-family.md) -- pass `0.0d0`, `huge(1.0d0)` for "valid
@@ -139,14 +197,20 @@ module Ppq_fort_m
     !!   either in practice; they come from the same fit the rest of this
     !!   call's arguments do (`erecoil_fit.PErecoilFit.valid_min`/
     !!   `.valid_max`, already resolved to concrete numbers by the
-    !!   Python-side fit module's own defaults).
+    !!   Python-side fit module's own defaults). A delta's own `e_line` is
+    !!   checked against `[valid_min, valid_max]` by the Python layer at
+    !!   construction time instead, not here -- it is a known, fixed
+    !!   constant, never an adaptively *located* mode, so it does not need
+    !!   `integrate_Ppq`'s own runtime `error stop` guard the way an
+    !!   accepted continuous mode does.
     !!
-    !! Nobody hand-types `a`/`b`/`C` in practice -- they come from a
-    !! weighted least-squares fit to real calibration data, checked
-    !! against the data it was fit to (a Kolmogorov-Smirnov test against
-    !! the real, unbinned events is the recommended check -- see the
-    !! Python-side fit module). Called directly from Fortran, though, it
-    !! looks like:
+    !! Nobody hand-types any of this in practice -- it comes from a
+    !! weighted least-squares fit to real calibration data (`e_line` is
+    !! the one exception: a known, fixed nuclear transition energy, never
+    !! fit), checked against the data it was fit to (a Kolmogorov-Smirnov
+    !! test against the real, unbinned events is the recommended check --
+    !! see the Python-side fit module). Called directly from Fortran,
+    !! though, the plain family looks like:
     !!
     !! ```fortran
     !! use iso_c_binding, only: c_double, c_int
@@ -154,46 +218,28 @@ module Ppq_fort_m
     !! integer(c_int) :: handle
     !! real(c_double) :: a(n), b(n), C, density
     !! ! ... a, b, C come from a weighted fit to real calibration data ...
-    !! handle = PErecoil_fit_register(a, b, n, C, 0.0d0, huge(1.0d0))   ! the RESULT
+    !! handle = PErecoil_fit_register(a, b, n, C, 0.0d0, 0.0d0, 0.0d0, 0.0d0, &
+    !!                                 0.0d0, 0.0d0, 0.0d0, 0.0d0, 0.0d0, 0.0d0, &
+    !!                                 0.0d0, 0.0d0, 0.0d0, 0.0d0, 0.0d0, 0.0d0, &
+    !!                                 0.0d0, huge(1.0d0))   ! the RESULT
     !! density = Ppq_NR(Ep, Eq, k, Z, F0, eps, V, p0, p10, q0, q10, handle)
     !! ```
     !!
-    !! The only non-pure procedure in this file: copies a/b/C into a new,
-    !! append-only registry slot (never overwriting one an earlier caller
-    !! already holds a handle to -- see adr/0003-per-instance-perecoil-
-    !! tables.md), fixed capacity, not grown by reallocation. Call once
-    !! per fit a Ppq_compiled/Ppq_densities registers at construction.
+    !! The only non-pure procedure in this file: copies its arguments into
+    !! a new, append-only registry slot (never overwriting one an earlier
+    !! caller already holds a handle to -- see adr/0003-per-instance-
+    !! perecoil-tables.md), fixed capacity, not grown by reallocation.
+    !! Call once per fit a Ppq_compiled/Ppq_densities registers at
+    !! construction.
     integer(c_int), value :: n
     real(c_double), intent(in) :: a(n), b(n)
-    real(c_double), value :: C, valid_min, valid_max
+    real(c_double), value :: C, x_on, w_on, x0_off, w0_off, e_line, w_line
+    real(c_double), value :: bump_amplitude, bump_onset, bump_offset, bump_edge_width
+    real(c_double), value :: bump_decay_1, bump_decay_2, bump_decay_mix
+    real(c_double), value :: gauss_amplitude, gauss_mu, gauss_sigma
+    real(c_double), value :: valid_min, valid_max
     integer(c_int) :: handle
   end function PErecoil_fit_register
-
-  module function PErecoil_turnon_fit_register(a, b, n, C, x_on, w_on, valid_min, valid_max) &
-      result(handle) bind(c, name="PErecoil_turnon_fit_register")
-    !! Same as PErecoil_fit_register, for the
-    !! turnon_times_sum_of_exponentials_plus_const family
-    !! (adr/0016-perecoil-valid-region-and-turnon-family.md): a smooth
-    !! rising step times the same sum-of-exponentials-plus-floor shape,
-    !!
-    !! `density(Erecoil) = (0.5*(1 + erf((Erecoil-x_on)/w_on))) *`
-    !! `                   (sum(a(i) * exp(-Erecoil / b(i)), i=1..n) + C)`
-    !!
-    !! -- modeling a detector's own near-threshold trigger/ionization
-    !! efficiency ramping up, rather than discarding that near-threshold
-    !! data and replacing it with a backward extrapolation of the
-    !! above-threshold decline. x_on/w_on come from a fit to real
-    !! calibration data the same way a/b/C do (the Python-side fit
-    !! module's `fit_turnon_times_sum_of_exponentials`); nobody hand-types
-    !! them either. A separate entry point from PErecoil_fit_register, not
-    !! extra optional arguments there, so that function's existing
-    !! bind(c) signature never changes for the plain family. valid_min/
-    !! valid_max work exactly as described on PErecoil_fit_register above.
-    integer(c_int), value :: n
-    real(c_double), intent(in) :: a(n), b(n)
-    real(c_double), value :: C, x_on, w_on, valid_min, valid_max
-    integer(c_int) :: handle
-  end function PErecoil_turnon_fit_register
 
   pure module function pq_given_Erecoil_NR(Erecoil, Ep, Eq, k, Z, F0, eps, V, p0, p10, q0, q10) result(res) bind(c, name="pq_given_Erecoil_NR")
     !! An internal bind(c) handle on the per-Erecoil N-integral piece of

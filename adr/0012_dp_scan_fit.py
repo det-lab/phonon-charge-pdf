@@ -39,7 +39,16 @@ FIT_402_A, FIT_402_B, FIT_402_C = [910.328613, 208.695469], [10.0900835, 26.6685
 with h5py.File(TABLE_PATH) as f:
     erecoil_max = float(f["erecoil"][-1])
 
+# FIT_402_C is non-zero, which adr/0018's PErecoilFit now requires a
+# turn-off for (an unconditionally flat floor is exactly the never-decays
+# case that record exists to avoid). This reproduction's own historical
+# numbers come from (Ep, Eq) in EP_RANGE/EQ_RANGE far below erecoil_max,
+# so a narrow turn-off centered at erecoil_max itself (2% of it wide)
+# leaves this script's own comparison unaffected while satisfying the
+# guardrail -- not part of the original adr/0012 fit, just what adr/0018
+# requires to register it at all now.
 fit = PErecoilFit(FIT_402_A, FIT_402_B, FIT_402_C, erecoil_max=erecoil_max,
+                  x0_off=erecoil_max, w0_off=0.02 * erecoil_max,
                   detector="402", band="NR", source=TABLE_PATH)
 fit_handle = PErecoil_fit_register(*fit.fortran_params)
 

@@ -162,7 +162,15 @@ optional `family`/`detector`/`calibration_source`/`source`/`valid_min`/
 `turnon_times_sum_of_exponentials_plus_const` -- see
 `normgrid._perecoil_from_fit_json`'s own docstring and
 `adr/0016-perecoil-valid-region-and-turnon-family.md` for `valid_min`/
-`valid_max`/the turn-on family) to both `make-spec` and `make-random-spec`:
+`valid_max`/the turn-on family. Four more pieces compose orthogonally on
+top of either family, each independent and optional: `x0_off`/`w0_off` (a
+turn-off gating `C` alone), `e_line`/`w_line` (a single monoenergetic
+delta line), the seven `bump_...` fields (an erf-windowed
+two-exponential "bump"), and the three `gauss_...` fields (a Gaussian
+line) -- see `adr/0018-composable-perecoil-terms-and-delta-line.md`,
+`adr/0019-bump-term-for-perecoil.md`, and
+`adr/0020-gaussian-line-term-for-perecoil.md`) to both
+`make-spec` and `make-random-spec`:
 
 ```bash
 python python/cli/normgrid.py make-spec --band NR --ep-range 2.5 350 --eq-range 0.75 200 --epsrel 1e-7 \
