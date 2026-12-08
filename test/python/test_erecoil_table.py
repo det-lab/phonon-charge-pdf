@@ -3,8 +3,11 @@ Tests for python/erecoil_table.py: build a PErecoilTable from an HDF5
 fixture table sampled from Ppq_py.PErecoil_NR's own closed-form
 biexponential (so a correct PCHIP interpolant + normalization should
 reproduce it closely), then check the edge behavior that formula can't
-exercise: a query past the table's range raises normgrid.OutOfBoxError
-(never extrapolates), while a slightly negative Erecoil -- the one case the
+exercise: a query past the table's range kills the process (normgrid.fatal,
+adr/0017 -- never extrapolates, and never a catchable exception either),
+checked via a subprocess the same way test_erecoil_table_fortran.py already
+tests Fortran's own error stop, while a slightly negative Erecoil -- the
+one case the
 integration/peak-scan machinery is allowed to probe -- still returns 0,
 matching PErecoil_NR/PErecoil_ER's own convention. Also checks the HDF5
 round trip (save_erecoil_table -> from_hdf5) preserves its detector/band/
@@ -27,7 +30,6 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "python"))
 sys.path.insert(0, os.path.join(REPO_ROOT, "python", "cli"))
 import Ppq_py as ppq
 from erecoil_table import PErecoilTable, save_erecoil_table
-from normgrid import OutOfBoxError
 
 failures = []
 
@@ -144,8 +146,41 @@ check("sample(): deciles of the table's own CDF are ~uniformly populated",
 # ---- edge behavior: negative Erecoil is 0 (not an error), past the table raises ----
 
 check("Erecoil < 0 returns 0.0, not an error", p_nr(-0.5) == 0.0)
-check("Erecoil just past the high edge raises OutOfBoxError", raises(OutOfBoxError, lambda: p_nr(hi + 1.0)))
-check("Erecoil far past the high edge raises OutOfBoxError", raises(OutOfBoxError, lambda: p_nr(1.0e6)))
+
+# OutOfBoxError's raise site in PErecoilTable.__call__ became a fatal() call
+# (os._exit(), not a catchable exception, adr/0017) -- testing it means a
+# subprocess, the same way test_erecoil_table_fortran.py already tests
+# Fortran's own error stop. nr_path still exists on disk (tmp_dir isn't
+# cleaned up until the process exits), so the child just re-opens it.
+import subprocess
+
+
+def _run_in_subprocess(code, timeout=60):
+    return subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=timeout)
+
+
+def _eval_in_subprocess(path, erecoil):
+    code = f"""
+import sys
+sys.path.insert(0, {os.path.join(REPO_ROOT, "python")!r})
+from erecoil_table import PErecoilTable
+p = PErecoilTable.from_hdf5({path!r})
+p({erecoil!r})
+print("REACHED_THE_END")
+"""
+    return _run_in_subprocess(code)
+
+
+proc = _eval_in_subprocess(nr_path, hi + 1.0)
+check("Erecoil just past the high edge kills the process (adr/0017)",
+     proc.returncode != 0 and "REACHED_THE_END" not in proc.stdout and "OutOfBoxError" in proc.stderr,
+     detail=f"returncode={proc.returncode!r} stdout={proc.stdout!r} stderr={proc.stderr[-300:]!r}")
+
+proc = _eval_in_subprocess(nr_path, 1.0e6)
+check("Erecoil far past the high edge kills the process (adr/0017)",
+     proc.returncode != 0 and "REACHED_THE_END" not in proc.stdout and "OutOfBoxError" in proc.stderr,
+     detail=f"returncode={proc.returncode!r} stdout={proc.stdout!r} stderr={proc.stderr[-300:]!r}")
+
 check("Erecoil exactly at the edges does not raise",
       not raises(Exception, lambda: (p_nr(lo), p_nr(hi))))
 

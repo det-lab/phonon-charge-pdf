@@ -401,12 +401,12 @@ def Ppq_inspect_NR(Ep, Eq,
         tol = 1e-9 * (hi - lo)
         if not (lo - tol <= Erecoil_peak <= hi + tol):
             sys.path.insert(0, _CLI_DIR)
-            from normgrid import OutOfBoxError
-            raise OutOfBoxError(
+            from normgrid import OutOfBoxError, fatal
+            fatal(OutOfBoxError(
                 f"Ppq_inspect_NR(Ep={Ep!r}, Eq={Eq!r}): the dominant Erecoil={Erecoil_peak!r} "
                 f"peak sits outside the PErecoil table's range [{lo:.6g}, {hi:.6g}] -- this point's "
                 "density depends on a recoil energy the table has no data for.",
-                axis="Erecoil", value=Erecoil_peak, box=(lo, hi), query={"Ep": Ep, "Eq": Eq})
+                axis="Erecoil", value=Erecoil_peak, box=(lo, hi), query={"Ep": Ep, "Eq": Eq}))
         Erecoil_peak = min(max(Erecoil_peak, lo), hi)
 
     g = lambda erecoil, ep, eq: pq_given_Erecoil_NR(erecoil, ep, eq, k=k, Z=Z, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10, p_erecoil=p_erecoil)
@@ -512,14 +512,14 @@ def integrate_inspect(g, Ep, Eq, Erecoil_peak, erecoil_step, erecoil_bounds=None
             # out-of-range PErecoil query, just discovered here instead of
             # inside a single call to g.
             sys.path.insert(0, _CLI_DIR)
-            from normgrid import OutOfBoxError
-            raise OutOfBoxError(
+            from normgrid import OutOfBoxError, fatal
+            fatal(OutOfBoxError(
                 f"Erecoil integration window for Ep={Ep!r}, Eq={Eq!r} still needs to extend past "
                 f"{erecoil_hi:.6g} keV (the PErecoil table's own upper edge) to capture the full "
                 "integrand -- refusing to silently truncate it there. Either this (Ep, Eq) point "
                 "is outside what the table's recoil-energy range can support, or the table needs "
                 "to extend further.",
-                axis="Erecoil", value=maxx, box=(minx, erecoil_hi), query={"Ep": Ep, "Eq": Eq})
+                axis="Erecoil", value=maxx, box=(minx, erecoil_hi), query={"Ep": Ep, "Eq": Eq}))
         maxx = 1.5 * maxx if erecoil_hi is None else min(1.5 * maxx, erecoil_hi)
 
     if len(nonZero_idx) == 0:
@@ -738,12 +738,12 @@ def Ppq_inspect_ER(Ep, Eq,
         tol = 1e-9 * (hi - lo)
         if not (lo - tol <= Erecoil_peak <= hi + tol):
             sys.path.insert(0, _CLI_DIR)
-            from normgrid import OutOfBoxError
-            raise OutOfBoxError(
+            from normgrid import OutOfBoxError, fatal
+            fatal(OutOfBoxError(
                 f"Ppq_inspect_ER(Ep={Ep!r}, Eq={Eq!r}): the dominant Erecoil={Erecoil_peak!r} "
                 f"peak sits outside the PErecoil table's range [{lo:.6g}, {hi:.6g}] -- this point's "
                 "density depends on a recoil energy the table has no data for.",
-                axis="Erecoil", value=Erecoil_peak, box=(lo, hi), query={"Ep": Ep, "Eq": Eq})
+                axis="Erecoil", value=Erecoil_peak, box=(lo, hi), query={"Ep": Ep, "Eq": Eq}))
         Erecoil_peak = min(max(Erecoil_peak, lo), hi)
 
     return integrate_inspect(g, Ep, Eq, Erecoil_peak, erecoil_step, erecoil_bounds=erecoil_bounds)

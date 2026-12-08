@@ -515,17 +515,17 @@ class PErecoilFit:
         bad = (Erecoil >= 0.0) & ((Erecoil < self.valid_min - tol) | (Erecoil > self.valid_max + tol))
         if np.any(bad):
             sys.path.insert(0, _CLI_DIR)
-            from normgrid import OutOfBoxError
+            from normgrid import OutOfBoxError, fatal
             bad_vals = np.atleast_1d(Erecoil)[np.atleast_1d(bad)]
             source = f"{self.detector}/{self.band}" if self.detector or self.band else "(in memory)"
-            raise OutOfBoxError(
+            fatal(OutOfBoxError(
                 f"Erecoil={bad_vals!r} outside this fit's valid region "
                 f"[{self.valid_min:.6g}, {self.valid_max:.6g}] for {source}\n  This fit was only "
                 "ever checked against real data in that range (see valid_min/valid_max); "
                 "evaluating outside it would trust an unchecked extrapolation, not a validated "
                 "result. Restrict your query to the valid region, or build a fit that covers "
                 "the range you actually need.",
-                axis="Erecoil", value=bad_vals, box=(self.valid_min, self.valid_max), source=source)
+                axis="Erecoil", value=bad_vals, box=(self.valid_min, self.valid_max), source=source))
         raw = _raw_density(self.family, Erecoil, self.a, self.b, self.C,
                           self.x_on, self.w_on, self.x0_off, self.w0_off,
                           self.bump_amplitude, self.bump_onset, self.bump_offset, self.bump_edge_width,

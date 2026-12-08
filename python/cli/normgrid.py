@@ -162,6 +162,31 @@ class PriorNotCoveredError(ValueError):
     box; raised at setup by NormInterpolator.check_prior / check_points."""
 
 
+def fatal(exc):
+    """Print exc and terminate the process immediately via os._exit() --
+    never raise it (adr/0017). OutOfBoxError and PriorNotCoveredError both
+    mean the analysis's own configuration (a fit, a table, a prior box)
+    doesn't cover what's needed; nothing retries its way out of that, the
+    same way check_valid_region's Fortran `error stop` (adr/0016) already
+    treats a genuinely accepted out-of-range mode. sys.exit()/SystemExit
+    is still a catchable exception (a bare `except:` swallows it, exactly
+    the "caught and treated as reject-and-retry" failure mode this is
+    meant to close off) -- os._exit() runs no Python exception machinery
+    at all, so nothing downstream can intercept it.
+
+    Flushes stdout first: os._exit() skips the normal buffer flush on
+    exit, so any print() output still pending would otherwise be lost
+    along with the message below. Call with an already-constructed
+    exception instance (its __str__ is what gets printed) rather than
+    raising it directly -- every existing call site just changes
+    `raise OutOfBoxError(...)` to `fatal(OutOfBoxError(...))`, keeping the
+    same message/axis/value/box/source construction unchanged."""
+    sys.stdout.flush()
+    sys.stderr.write(f"{type(exc).__name__}: {exc}\n")
+    sys.stderr.flush()
+    os._exit(1)
+
+
 # ---------------------------------------------------------------------------
 # Specs: a grid, or a set of random held-out points, as plain JSON-able dicts
 # ---------------------------------------------------------------------------
@@ -672,7 +697,7 @@ class NormInterpolator:
             if not (lo - tol <= x <= hi + tol):          # also catches NaN
                 query = {n: v for n, v in (("k", k), ("F0", F0), ("V", V), ("p0", p0), ("p10", p10),
                                            ("q0", q0), ("q10", q10)) if v is not None}
-                raise OutOfBoxError(
+                fatal(OutOfBoxError(
                     f"{a}={x!r} outside the range [{lo:.6g}, {hi:.6g}] of the {self.band} table "
                     f"{self.source or '(in memory)'}\n  query: "
                     + " ".join(f"{n}={v:.6g}" for n, v in query.items())
@@ -680,7 +705,7 @@ class NormInterpolator:
                       "MCMC prior does not match the table, or a NaN/bug.  Check the prior at setup "
                       "(Ppq_compiled(prior_bounds=...) or table.check_prior), and have log_prob return -inf "
                       "for points outside the prior BEFORE calling the likelihood.",
-                    axis=a, value=x, box=(lo, hi), query=query, source=self.source)
+                    axis=a, value=x, box=(lo, hi), query=query, source=self.source))
             coef = cheb.chebval(self._to_unit(d, np.float64(min(max(x, lo), hi))), coef)   # contracts the first remaining axis
         return float(coef)
 
@@ -731,15 +756,15 @@ class NormInterpolator:
             else:
                 b[p] = (lo, hi)
         if problems:
-            raise PriorNotCoveredError(f"prior bounds unusable with the {self.band} table "
-                                       f"{self.source or '(in memory)'}:\n  " + "\n  ".join(problems))
+            fatal(PriorNotCoveredError(f"prior bounds unusable with the {self.band} table "
+                                       f"{self.source or '(in memory)'}:\n  " + "\n  ".join(problems)))
         req = {a: b[a] for a in ("k", "F0", "V") if a in b}
         for x, d in (("p", "dp"), ("q", "dq")):
             (x0lo, x0hi), (x1lo, x1hi) = b[x + "0"], b[x + "10"]
             x0hi_eff = min(x0hi, x1hi)            # x10 >= x0 caps x0 at the largest x10
             if x1hi < x0lo:
-                raise PriorNotCoveredError(f"{x}10 <= {x1hi} < {x}0 >= {x0lo}: the prior is empty "
-                                           f"under {x}10 >= {x}0")
+                fatal(PriorNotCoveredError(f"{x}10 <= {x1hi} < {x}0 >= {x0lo}: the prior is empty "
+                                           f"under {x}10 >= {x}0"))
             req[x + "0"] = (x0lo, x0hi_eff)
             req[d] = (max(0.0, x1lo - x0hi_eff), x1hi - x0lo)
         return {a: req[a] for a in self.axes}
@@ -759,7 +784,7 @@ class NormInterpolator:
             if rebuild_hint:
                 msg += ("\nRestrict the prior to the table (table_bounds() gives a covered prior box), or "
                         "rebuild it with:\n  " + self.rebuild_command(short))
-            raise PriorNotCoveredError(msg)
+            fatal(PriorNotCoveredError(msg))
 
     def check_points(self, points):
         """Raise PriorNotCoveredError unless every point is inside the box,
@@ -768,15 +793,15 @@ class NormInterpolator:
         table's fixed values)."""
         missing = [p for p in self.params() if p not in points]
         if missing:
-            raise PriorNotCoveredError(f"points lack {', '.join(missing)}")
+            fatal(PriorNotCoveredError(f"points lack {', '.join(missing)}"))
         v = {p: np.atleast_1d(np.asarray(points[p], dtype=float)) for p in self.params()}
         n = len(next(iter(v.values())))
         if any(len(a) != n for a in v.values()):
-            raise PriorNotCoveredError("points: every parameter needs the same number of values")
+            fatal(PriorNotCoveredError("points: every parameter needs the same number of values"))
         for name, fixed in self.fixed.items():
             if name in points and np.any(np.abs(np.asarray(points[name], dtype=float) - fixed)
                                          > 1e-12 * max(1.0, abs(fixed))):
-                raise PriorNotCoveredError(f"points: {name} differs from the {fixed} this table was built for")
+                fatal(PriorNotCoveredError(f"points: {name} differs from the {fixed} this table was built for"))
         c = {"F0": v["F0"], "V": v["V"], "p0": v["p0"], "dp": v["p10"] - v["p0"],
              "q0": v["q0"], "dq": v["q10"] - v["q0"]}
         if "k" in v:
@@ -791,11 +816,11 @@ class NormInterpolator:
                 lines.append(f"{a}: {out.sum()} of {n} points outside [{lo:.6g}, {hi:.6g}] "
                              f"(they reach [{np.nanmin(c[a]):.6g}, {np.nanmax(c[a]):.6g}])")
         if bad.any():
-            raise PriorNotCoveredError(
+            fatal(PriorNotCoveredError(
                 f"{bad.sum()} of {n} points are outside the {self.band} table {self.source or '(in memory)'} "
                 "(dp = p10 - p0, dq = q10 - q0):\n  " + "\n  ".join(lines)
                 + f"\n  first: point {int(np.flatnonzero(bad)[0])}\n"
-                  "Start the walkers inside the prior, and the prior inside the table (check_prior).")
+                  "Start the walkers inside the prior, and the prior inside the table (check_prior)."))
 
     def _covers(self, a, r):
         lo, hi = self.box[a]

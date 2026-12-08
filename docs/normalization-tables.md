@@ -21,7 +21,8 @@ inside a table and checked on every call.
 - **Interpolant.** Tensor-product Chebyshev series through Chebyshev–Lobatto nodes, built
   and evaluated with `numpy.polynomial.chebyshev` (`chebfit`/`chebval`; exact at the nodes,
   ~40 µs per lookup natively — about 0.1% of a 20,000-event likelihood evaluation). It
-  **never extrapolates** — a query outside the table's box raises `OutOfBoxError`, so keep
+  **never extrapolates** — a query outside the table's box kills the process with
+  `OutOfBoxError` (adr/0017: uncatchable, not a Python exception), so keep
   the MCMC prior inside the box (see [Fits and MCMC with the tables](#fits-and-mcmc-with-the-tables)
   below; default box: `k` 0.13–0.22, `F0` 1e-5–1 (ER: 0.1–0.35, bracketing the effective
   low-field electron-recoil Fano factor of ~0.2–0.3), `V` 2.7–3.3, `p0` 0.0128–0.1156 and

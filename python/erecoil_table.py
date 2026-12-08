@@ -230,14 +230,14 @@ class PErecoilTable:
         if Erecoil < 0:
             return 0.0
         sys.path.insert(0, _CLI_DIR)
-        from normgrid import OutOfBoxError
+        from normgrid import OutOfBoxError, fatal
         tol = 1e-12 * (self._hi - self._lo)
         if not (self._lo - tol <= Erecoil <= self._hi + tol):
-            raise OutOfBoxError(
+            fatal(OutOfBoxError(
                 f"Erecoil={Erecoil!r} outside the range [{self._lo:.6g}, {self._hi:.6g}] of the "
                 f"PErecoil table {self.source or '(in memory)'}\n  The table covers only the "
                 "recoil-energy range it was built from, so a query past it means the integration "
                 "window wasn't clipped to erecoil_range before quad/the peak scan ran, or a NaN/bug.",
-                axis="Erecoil", value=Erecoil, box=(self._lo, self._hi), source=self.source)
+                axis="Erecoil", value=Erecoil, box=(self._lo, self._hi), source=self.source))
         clipped = min(max(Erecoil, self._lo), self._hi)
         return float(self._interp(clipped)) / self._norm
