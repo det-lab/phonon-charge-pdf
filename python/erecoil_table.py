@@ -178,6 +178,25 @@ class PErecoilTable:
         return cls(erecoil, counts, detector=detector, band=band, calibration_source=calibration_source,
                    source_file=source_file, provenance=provenance, source=str(path))
 
+    @classmethod
+    def from_fit(cls, fit, n_grid=2000):
+        """Build a PErecoilTable by evaluating a PErecoilFit (erecoil_fit.py,
+        typically loaded via erecoil_fit.load_fit) on a fine grid over its
+        own [valid_min, valid_max] -- the exact same trusted region the
+        fit itself already enforces on direct calls (OutOfBoxError
+        outside it). Lets event_generator.py's sampling draw from the
+        identical registered coefficients the Fortran integration path
+        uses (fit.fortran_params), rather than a second, independently-
+        specified source for "the same" detector/band.
+
+        fit is duck-typed (anything with __call__, valid_min, valid_max,
+        detector, band, calibration_source, source) -- this module takes
+        no import-time dependency on erecoil_fit for it."""
+        grid = np.linspace(fit.valid_min, fit.valid_max, n_grid)
+        density = fit(grid)
+        return cls(grid, density, detector=fit.detector, band=fit.band,
+                  calibration_source=fit.calibration_source, source=fit.source)
+
     @property
     def erecoil_range(self):
         """(lo, hi): the table's own Erecoil range in keV -- what a caller's

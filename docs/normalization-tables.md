@@ -198,6 +198,17 @@ Zenodo and listed in `table_registry.json`: they need a full rebuild and
 re-publish, with the registry's `sha256` updated to match, before they're
 usable from this version onward.
 
+`--perecoil-fit-json` is for a brand-new fit's own raw, not-yet-normalized
+coefficients. For one of this project's own already-fitted, already-
+normalized detectors (`python/erecoil_fits/<detector>_<band>_<short
+source tag>.json`, e.g. the 28 real Cf-252/Ba-133 ER refits from
+`adr/0019`/`adr/0020`), call `erecoil_fit.load_fit("432_ER_Ba")` instead --
+one name resolves to a real `PErecoilFit`, usable unchanged for
+`--perecoil-fit-json`'s same integration path (`.fortran_params`) or, via
+`erecoil_table.PErecoilTable.from_fit(fit)`, for sampling
+(`event_generator.py`'s `p_erecoil_NR`/`p_erecoil_ER`) -- see
+`adr/0021-perecoil-fit-registry-and-loader.md`.
+
 ## Fits and MCMC with the tables
 
 A table covers a fixed box of parameters and never extrapolates, so the rule for a fit or

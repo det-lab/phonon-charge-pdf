@@ -12,6 +12,7 @@ now structurally impossible (a/C carried as squared values, b as exp(log_b)
 Run from the repository root:  python test/python/test_erecoil_fit.py
 """
 
+import json
 import os
 import sys
 import warnings
@@ -30,8 +31,9 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "python"))
 sys.path.insert(0, os.path.join(REPO_ROOT, "python", "cli"))
 from erecoil_fit import (fit_sum_of_exponentials, fit_turnon_times_sum_of_exponentials,
                          fit_turnoff_const_plus_delta, fit_sum_of_exponentials_plus_bump,
-                         check_fit_against_events, PErecoilFit, _density, _density_bump,
+                         check_fit_against_events, PErecoilFit, load_fit, _density, _density_bump,
                          _density_gauss_line)
+from erecoil_table import PErecoilTable
 from normgrid import OutOfBoxError
 
 failures = []
@@ -434,6 +436,38 @@ check("fit_sum_of_exponentials_plus_bump(fit_gauss_line=True) recovers gauss_sig
 ks_gauss = check_fit_against_events(fit_gauss, events_gauss)
 check("fit_sum_of_exponentials_plus_bump(fit_gauss_line=True): check_fit_against_events on a "
      "self-consistent sample passes (p > 0.01)", ks_gauss.pvalue > 0.01, detail=f"p={ks_gauss.pvalue}")
+
+# --- load_fit / PErecoilFit.from_identity / PErecoilTable.from_fit: the
+# registry that lets a user pick a real, already-fitted detector by name
+# for both integration and sampling (see python/erecoil_fits/).
+fit_registry = load_fit("432_ER_Ba")
+check("load_fit resolves a registry name to the right detector/band/source",
+     (fit_registry.detector, fit_registry.band, fit_registry.calibration_source)
+     == ("432", "ER", "Ba-133"))
+check("load_fit's reconstructed fit keeps its own Gaussian line (adr/0020)",
+     fit_registry.gauss_amplitude is not None and fit_registry.gauss_mu is not None)
+fit_by_path = load_fit(os.path.join(REPO_ROOT, "python", "erecoil_fits", "432_ER_Ba.json"))
+check("load_fit by explicit path matches load_fit by registry name (same sha256)",
+     fit_by_path.sha256 == fit_registry.sha256)
+check("load_fit raises FileNotFoundError for an unknown name",
+     _raises(lambda: load_fit("not_a_real_detector"), exc=FileNotFoundError))
+
+with open(os.path.join(REPO_ROOT, "python", "erecoil_fits", "432_ER_Ba.json")) as _f:
+    _identity_432 = json.load(_f)
+check("from_identity rejects a kind other than 'fit'",
+     _raises(lambda: PErecoilFit.from_identity({**_identity_432, "kind": "closed_form"})))
+_tampered = dict(_identity_432)
+_tampered["C"] = _tampered["C"] + 1.0
+check("from_identity rejects an identity whose fields don't hash to its own sha256",
+     _raises(lambda: PErecoilFit.from_identity(_tampered)))
+
+table_from_fit = PErecoilTable.from_fit(fit_registry, n_grid=500)
+check("PErecoilTable.from_fit's erecoil_range matches the fit's own valid region",
+     table_from_fit.erecoil_range == (fit_registry.valid_min, fit_registry.valid_max))
+samples_from_fit = table_from_fit.sample(2000, np.random.default_rng(0))
+check("PErecoilTable.from_fit's samples fall within the fit's own valid region",
+     bool(np.all((samples_from_fit >= fit_registry.valid_min)
+                & (samples_from_fit <= fit_registry.valid_max))))
 
 print()
 if failures:
