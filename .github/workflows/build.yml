@@ -65,9 +65,19 @@ jobs:
           # above, same reasoning as macos-14 before it. The macos-15 (Apple
           # Silicon) entry below already gives real flang-on-macOS signal,
           # with a working bottle, in a couple of minutes.
+          #
+          # version: latest, not a real pin -- Homebrew's `flang` formula is
+          # unversioned and depends on the unversioned `llvm` formula, not
+          # any `llvm@N`; there is no `flang@N`. (This used to say 21 and
+          # `brew install llvm@21 flang`, but llvm@21 was never actually
+          # used -- it's keg-only and nothing here reads its path; the
+          # CFLAGS/PATH below come from plain `flang`'s own Cellar/opt
+          # entries, whatever LLVM version that formula currently depends
+          # on. Confirmed in CI: `flang`'s own Cellar entry was 23.1.7 while
+          # llvm@21 sat installed but unlinked and unread.)
           - os: macos-15
             compiler: flang
-            version: 21
+            version: latest
 
           # https://hub.docker.com/r/snowstep/llvm/tags
           #
@@ -162,7 +172,7 @@ jobs:
       if: contains(matrix.os, 'macos') && matrix.compiler == 'flang'
       run: |
         set -x
-        brew install llvm@${COMPILER_VERSION} flang
+        brew install flang
         # workaround issue #228: clang cannot find homebrew flang's C header
         for p in /opt/homebrew /usr/local $(brew --prefix) ; do find $p/Cellar/flang -name ISO_Fortran_binding.h 2>/dev/null || true ; done
         echo "CFLAGS=-I$(dirname $(find $(brew --prefix)/Cellar/flang -name ISO_Fortran_binding.h | head -1)) ${CFLAGS}" >> "$GITHUB_ENV"
@@ -170,7 +180,7 @@ jobs:
         echo "PATH=$(brew --prefix)/opt/llvm/bin:${PATH}" >> "$GITHUB_ENV"
 
     - name: Checkout code
-      uses: actions/checkout@v4
+      uses: actions/checkout@v5
       with:
         # setuptools-scm (pyproject.toml) derives the package version from
         # the nearest git tag. This step runs after the dependency-install
@@ -306,7 +316,7 @@ jobs:
     #   is a separate problem from wiring Python into CI; left for later.
     - name: Install Python
       if: ${{ !contains(matrix.container, 'phhargrove') && matrix.compiler != 'ifx' }}
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v6
       with:
         python-version: '3.12'
 
