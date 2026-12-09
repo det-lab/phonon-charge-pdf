@@ -56,17 +56,27 @@ test-flang: version
 # (harmless but ineffective there -- its do concurrent loops aren't
 # OpenMP-threaded regardless), which needs libgomp linked in or ctypes.CDLL
 # fails with "undefined symbol: omp_get_max_threads_".
+# rm -rf build in each target below: fpm's build cache is keyed on --flag,
+# not --link-flag/FPM_LDFLAGS, so e.g. `make test-gfortran install-gfortran`
+# would otherwise just copy fpm test's already-linked .so (no rpath flag at
+# all there) instead of relinking it here -- confirmed via readelf showing
+# no RUNPATH at all (not malformed) for this exact scenario, not assumed.
+# The readelf check right after each install is a second, independent line
+# of defense if that ever stops being true.
 install-gfortran: version
+	rm -rf build
 	fpm install --prefix=. --compiler gfortran --profile release --flag "$(GFORTRAN_FLAGS)" --link-flag "-fopenmp $(RPATH_FLAGS)"
 	readelf -d lib/libphonon_charge_pdf.so | grep -q 'RUNPATH.*\[\$$ORIGIN\]' || \
 	  (echo "RUNPATH \$$ORIGIN missing from lib/libphonon_charge_pdf.so" >&2; exit 1)
 
 install-ifx: version
+	rm -rf build
 	FPM_LDFLAGS="-liomp5 $(RPATH_FLAGS_FPM_LDFLAGS)" fpm install --prefix=. --compiler ifx --profile release --flag "$(IFX_FLAGS)"
 	readelf -d lib/libphonon_charge_pdf.so | grep -q 'RUNPATH.*\[\$$ORIGIN\]' || \
 	  (echo "RUNPATH \$$ORIGIN missing from lib/libphonon_charge_pdf.so" >&2; exit 1)
 
 install-flang: version
+	rm -rf build
 	FPM_LDFLAGS="-fopenmp $(RPATH_FLAGS_FPM_LDFLAGS)" fpm install --prefix=. --compiler flang --profile release --flag "$(FLANG_FLAGS)"
 	readelf -d lib/libphonon_charge_pdf.so | grep -q 'RUNPATH.*\[\$$ORIGIN\]' || \
 	  (echo "RUNPATH \$$ORIGIN missing from lib/libphonon_charge_pdf.so" >&2; exit 1)

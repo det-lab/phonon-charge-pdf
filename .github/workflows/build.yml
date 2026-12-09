@@ -330,6 +330,14 @@ jobs:
       if: ${{ !contains(matrix.container, 'phhargrove') && matrix.compiler != 'ifx' }}
       run: |
         set -x
+        # fpm's build cache is keyed on --flag, not --link-flag: the
+        # "Build and Test" step just above already built
+        # libphonon_charge_pdf.so (with no --link-flag at all) under the
+        # same --flag, so fpm install below would otherwise just copy
+        # that cached .so instead of relinking it with the rpath flag --
+        # confirmed via readelf (RUNPATH entirely absent, not malformed)
+        # against the exact failing container/fpm version, not assumed.
+        rm -rf build
         # adr/0007: RUNPATH $ORIGIN (ELF only -- macOS's Mach-O equivalent,
         # @loader_path, is a separate item per the ADR itself), so
         # libphonon_charge_pdf.so finds libassert.so/libjulienne.so next to

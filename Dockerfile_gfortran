@@ -102,7 +102,12 @@ RUN fpm test --compiler gfortran --profile release --flag "-march=native -fopenm
 # concurrent loops don't run through OpenMP regardless), which needs
 # libgomp linked in -- without it the .so builds but ctypes.CDLL fails
 # with "undefined symbol: omp_get_max_threads_".
-RUN fpm install --prefix=. --flag "-march=native -fopenmp -ftree-parallelize-loops=4 -fcoarray=single -fPIC -cpp" \
+# rm -rf build: fpm's cache is keyed on --flag, not --link-flag, so without
+# this, install below can just reuse fpm test's already-linked .so (built
+# above with no --link-flag at all) instead of relinking it with the rpath
+# flag -- confirmed (empirically, for a different fpm/compiler combination,
+# but the risk is the same here) via readelf showing no RUNPATH at all.
+RUN rm -rf build && fpm install --prefix=. --flag "-march=native -fopenmp -ftree-parallelize-loops=4 -fcoarray=single -fPIC -cpp" \
     --link-flag "-fopenmp -Wl,-rpath,\$ORIGIN -Wl,--enable-new-dtags"
 
 # Needed to find the appropriate .so files from within python
