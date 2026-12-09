@@ -35,12 +35,18 @@ versions below have been verified via the docker containers in this repository:
 
 | Vendor | Version(s) | Build/Test Command |
 |---|---|---|
-| GNU | 15.2.0 | `fpm test --compiler gfortran --profile release --flag "-march=native -fopenmp -ftree-parallelize-loops=4 -fcoarray=single -fPIC"` |
+| GNU | 15.2.0 | `fpm test --compiler gfortran --profile release --flag "-march=native -fopenmp -ftree-parallelize-loops=4 -fcoarray=single -fPIC -cpp"` |
 | Intel | 2025.2.1 | `fpm test --compiler ifx --flag "-fpp -O3 -qopenmp -DHAVE_MULTI_IMAGE_SUPPORT=0" --profile release` |
-| LLVM | 22 | `fpm test --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host"` |
+| LLVM | 22 | `fpm test --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host -cpp"` |
 
 Notes:
 
+- **`-cpp`** (GNU/LLVM only -- Intel's `-fpp` already does this): enables the C
+  preprocessor, which `PpqFort_set_threads`/`PpqFort_get_threads`'s `#ifdef _OPENMP`
+  guard (adr/0005-openmp-is-the-thread-layer.md) needs to parse at all -- without it,
+  `#ifdef`/`#else`/`#endif` are silently treated as dead text by gfortran (a warning,
+  not an error) or, for LLVM, happen to already be preprocessed by default for a
+  `.f90` file, but pass it explicitly rather than relying on that default.
 - **GNU**: gfortran is slow. It has no option for mapping `do concurrent` onto threads
   (the auto-parallelizer in `-ftree-parallelize-loops` cannot parallelize these loops
   because they contain function calls), so the band integrals run **serially** in
@@ -65,18 +71,35 @@ The python wrappers load `lib/libphonon_charge_pdf.so`, which `fpm install` buil
 places under the repository root. Use the same flags as the test commands above; for
 Intel and LLVM, `FPM_LDFLAGS` must also be set so the *shared library* links its OpenMP
 runtime — without it the library builds but fails to load from python with undefined
-`__kmpc_*` symbols:
+`__kmpc_*` symbols. `FPM_LDFLAGS`/`--link-flag` also carries `-Wl,-rpath,$ORIGIN
+-Wl,--enable-new-dtags` on Linux (adr/0007-runpath-origin.md), so the installed library
+finds its own dependencies (`libassert.so`, `libjulienne.so`) next to itself in `lib/`
+without `LD_LIBRARY_PATH` being set at all. `$ORIGIN` must reach the linker literally, not
+expanded by your shell as a variable. For ifx/flang this takes *two* escaping layers, not
+one: fpm's own handling of `FPM_LDFLAGS` for these compilers passes it through one more
+shell substitution than gfortran's `--link-flag` does, empirically (a bare `$ORIGIN`
+reaches the linker as `$ORIGIN` for gfortran, but ends up as garbage -- not `$ORIGIN` and
+not empty -- in the installed library's RUNPATH for ifx/flang). Single-quote the value and
+put one literal backslash before `$ORIGIN`, as below -- the single quotes stop your own
+shell from touching it, and the one backslash is consumed by fpm's extra layer rather than
+yours:
 
 ```bash
 # Intel
-FPM_LDFLAGS="-liomp5" fpm install --prefix=. --compiler ifx --profile release --flag "-fpp -O3 -qopenmp -DHAVE_MULTI_IMAGE_SUPPORT=0"
+FPM_LDFLAGS='-liomp5 -Wl,-rpath,\$ORIGIN -Wl,--enable-new-dtags' fpm install --prefix=. --compiler ifx --profile release --flag "-fpp -O3 -qopenmp -DHAVE_MULTI_IMAGE_SUPPORT=0"
 
 # LLVM
-FPM_LDFLAGS="-fopenmp" fpm install --prefix=. --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host"
+FPM_LDFLAGS='-fopenmp -Wl,-rpath,\$ORIGIN -Wl,--enable-new-dtags' fpm install --prefix=. --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host -cpp"
 
-# GNU (verification only -- see the notes above)
-fpm install --prefix=. --compiler gfortran --profile release --flag "-march=native -fopenmp -ftree-parallelize-loops=4 -fcoarray=single -fPIC"
+# GNU (verification only -- see the notes above; --link-flag needs only one escaping
+# layer, not two, so this stays double-quoted with a single backslash)
+fpm install --prefix=. --compiler gfortran --profile release --flag "-march=native -fopenmp -ftree-parallelize-loops=4 -fcoarray=single -fPIC -cpp" --link-flag "-fopenmp -Wl,-rpath,\$ORIGIN -Wl,--enable-new-dtags"
 ```
+
+Verify with `readelf -d lib/libphonon_charge_pdf.so` that the RUNPATH entry reads exactly
+`[$ORIGIN]`, not empty or a literal path. This is ELF-specific (Linux); macOS's equivalent
+(`@loader_path`) isn't done yet, so `DYLD_LIBRARY_PATH=lib` is still required there.
+`make install-gfortran`/`install-ifx`/`install-flang` already carry this and check it.
 
 ## Docker/Apptainer images
 

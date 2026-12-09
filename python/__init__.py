@@ -8,7 +8,7 @@ Python.
 
 from . import goodness_of_fit
 from .event_generator import generate_events
-from .Ppq_fort import Ppq_compiled
+from .Ppq_fort import Ppq_compiled, set_threads, get_threads
 from .Ppq_py import __all__ as _Ppq_py_all
 from .Ppq_py import *  # noqa: F401,F403 -- Y, Nbar_NR, Nbar_ER, sigp, sigq, PErecoil_NR, PErecoil_ER, ... ; see Ppq_py.__all__
 
@@ -26,7 +26,7 @@ from .Ppq_py import *  # noqa: F401,F403 -- Y, Nbar_NR, Nbar_ER, sigp, sigq, PEr
 # that silently breaks a chi-square test). Still importable directly from
 # event_generator by name if you genuinely want the uncropped full physical
 # model (e.g. studying the spectrum itself, not a detector's cut of it).
-__all__ = (["Ppq_compiled", "generate_events"] + _Ppq_py_all
+__all__ = (["Ppq_compiled", "generate_events", "set_threads", "get_threads"] + _Ppq_py_all
            + ["goodness_of_fit"])
 
 try:

@@ -21,8 +21,14 @@ or if you just want to test the vectorized functions `Ppq_vector_NR` and `Ppq_ve
 LD_LIBRARY_PATH=lib python test/python/test_PpqFort_vectorFuncs.py
 ```
 
-(`LD_LIBRARY_PATH=lib` is needed when running outside the docker containers, which set it
-in their environment.)
+(`LD_LIBRARY_PATH=lib` is needed on macOS, and kept here for every platform since it's
+harmless where it isn't. On Linux it's no longer required as of adr/0007-runpath-origin.md:
+`libphonon_charge_pdf.so` finds `libassert.so`/`libjulienne.so` next to itself via its own
+RUNPATH, so `python test/python/test_PpqFort.py` (with no `LD_LIBRARY_PATH` at all) works
+too, as long as `lib/` is installed. The docker containers set it anyway, from before that
+ADR, and it still does no harm. `test/python/test_rpath_origin.py` checks this directly
+(RUNPATH is literally `$ORIGIN`, and the library loads with no `LD_LIBRARY_PATH` set at
+all) once `lib/` is installed.)
 
 `test/python/test_pip_packaging.py` is the one test here that's meant to run *without* the
 compiled library: against a `pip install -e ".[test]"` of this repository and before the

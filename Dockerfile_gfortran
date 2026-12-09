@@ -90,8 +90,20 @@ RUN mkdir -p /app/src /app/test /app/python /app/scripts \
 RUN python scripts/generate_version_include.py
 
 # Now compile the fortran code
-RUN fpm test --compiler gfortran --profile release --flag "-march=native -fopenmp -ftree-parallelize-loops=4 -fcoarray=single -fPIC"
-RUN fpm install --prefix=. --flag "-march=native -fopenmp -ftree-parallelize-loops=4 -fcoarray=single -fPIC"
+RUN fpm test --compiler gfortran --profile release --flag "-march=native -fopenmp -ftree-parallelize-loops=4 -fcoarray=single -fPIC -cpp"
+# adr/0007: RUNPATH $ORIGIN, so libphonon_charge_pdf.so finds libassert.so/
+# libjulienne.so next to itself without LD_LIBRARY_PATH. \$ORIGIN (not
+# $ORIGIN) so the shell doesn't expand it as a variable before fpm/the
+# linker ever see it.
+# -fopenmp here too (not just as a --flag above): PpqFort_set_threads/
+# get_threads (adr/0005) now make real omp_lib calls under gfortran too
+# (gfortran's own -fopenmp above means _OPENMP is defined for it, same as
+# ifx/flang -- harmless but ineffective there, since gfortran's own do
+# concurrent loops don't run through OpenMP regardless), which needs
+# libgomp linked in -- without it the .so builds but ctypes.CDLL fails
+# with "undefined symbol: omp_get_max_threads_".
+RUN fpm install --prefix=. --flag "-march=native -fopenmp -ftree-parallelize-loops=4 -fcoarray=single -fPIC -cpp" \
+    --link-flag "-fopenmp -Wl,-rpath,\$ORIGIN -Wl,--enable-new-dtags"
 
 # Needed to find the appropriate .so files from within python
 ENV LD_LIBRARY_PATH=/app/lib

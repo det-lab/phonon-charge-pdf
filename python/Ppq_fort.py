@@ -73,6 +73,7 @@ likelihood:
 
 import os
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
@@ -85,7 +86,9 @@ _CLI_DIR = os.path.join(_PYTHON_DIR, "cli")
 sys.path.insert(0, _INTERNAL_DIR)
 from _Ppq_fort_bindings import (make_Ppq_densities_ER, make_Ppq_densities_NR,
                                  Ppq_region_ER, Ppq_region_NR, version as _fort_version,
-                                 _load_erecoil_fit)
+                                 _load_erecoil_fit, cost_sorted_chunks,
+                                 warn_if_built_inside_mp_worker,
+                                 set_threads, get_threads)  # noqa: F401 -- re-exported, see __init__.py
 
 
 class Ppq_compiled:
@@ -163,15 +166,22 @@ class Ppq_compiled:
         p10 >= p0 and q10 >= q0; raises normgrid.PriorNotCoveredError if it
         reaches outside one.
     n_workers : int or None
-        Threads used for large batched Ppq_vector_NR/Ppq_vector_ER calls;
-        see goodness_of_fit.make_Ppq_densities_NR.
+        Python threads used for large batched Ppq_vector_NR/Ppq_vector_ER
+        calls, on top of the library's own OpenMP threads (OMP_NUM_THREADS).
+        Default 1: OpenMP alone is the efficient choice for an ifx or flang
+        build (adr/0005-openmp-is-the-thread-layer.md); pass more only for
+        a gfortran build, which has no OpenMP parallelism (`do concurrent`
+        runs serially there -- see "Building from source"), with
+        OMP_NUM_THREADS=1. None means os.cpu_count(), for callers who opt
+        in. See goodness_of_fit.make_Ppq_densities_NR.
     """
 
     def __init__(self, ep_range, eq_range, ep_data, eq_data, *,
                  PErecoil_fit_NR, PErecoil_fit_ER,
                  norm_epsrel=None, norm_epsabs=None,
                  Ppq_table_NR=None, Ppq_table_ER=None, prior_bounds=None,
-                 n_workers=None):
+                 n_workers=1):
+        warn_if_built_inside_mp_worker("Ppq_compiled")
         # A table only ever replaces the normalization integral, never the
         # per-event PDF evaluation (_Ppq_densities_NR/_Ppq_densities_ER always need
         # Ppq_vector_NR/Ppq_vector_ER) -- so every Ppq_compiled needs the compiled
@@ -188,6 +198,17 @@ class Ppq_compiled:
         self.norm_epsrel = norm_epsrel
         self.norm_epsabs = norm_epsabs
         self.n_workers = n_workers
+        # adr/0008 item 3: ep_data/eq_data are fixed for this instance's
+        # lifetime, so the cost ordering and thread pool _Ppq_densities_NR/ER
+        # need (when n_workers > 1) are paid once here, not on every
+        # likelihood evaluation. Never explicitly shut down: this pool's
+        # lifetime matches the instance's, and its worker threads don't
+        # block process exit.
+        self._density_chunks = None
+        self._density_pool = None
+        if self.n_workers > 1 and self.ep_data.size > 16:
+            self._density_chunks = cost_sorted_chunks(self.ep_data, self.eq_data, self.n_workers)
+            self._density_pool = ThreadPoolExecutor(max_workers=self.n_workers)
         self.Ppq_table_NR = self._load_table(Ppq_table_NR, "NR")
         self.Ppq_table_ER = self._load_table(Ppq_table_ER, "ER")
         self.PErecoil_fit_NR, self.nr_table_handle = _load_erecoil_fit(PErecoil_fit_NR, "NR")
@@ -202,6 +223,19 @@ class Ppq_compiled:
 
     def _tables(self):
         return [t for t in (self.Ppq_table_NR, self.Ppq_table_ER) if t is not None]
+
+    def __reduce__(self):
+        """adr/0008 item 1: fail loudly, not slowly. Ppq_compiled holds the
+        dataset and normalization tables, so passing it (or a bound method,
+        or anything with it in args=) to a multiprocessing/MPIPool sends
+        all of that, pickled, with every single walker evaluation -- the
+        documented pattern (docs/mcmc.md, "Running in parallel") builds one
+        per worker process instead, and pools only theta."""
+        raise TypeError(
+            "Ppq_compiled holds the dataset and tables; don't pass it to a pool. "
+            "Build one per worker process (initializer / every MPI rank), and give "
+            "the pool a module-level function of theta only. "
+            "See docs/mcmc.md, \"Running in parallel\".")
 
     def _check_region(self, ep_range, eq_range):
         """Raise ValueError (adr/0004) unless every (ep, eq) event is finite
@@ -394,7 +428,8 @@ class Ppq_compiled:
         alone."""
         pdf_func = make_Ppq_densities_NR(k=k, Z=Z, F0=F0, eps=eps, V=V, p0=p0, p10=p10,
                                                q0=q0, q10=q10, table_handle=self.nr_table_handle,
-                                               n_workers=self.n_workers)
+                                               n_workers=self.n_workers,
+                                               _chunks=self._density_chunks, _pool=self._density_pool)
         return pdf_func(self.ep_data, self.eq_data)
 
     def Ppq_normalized_densities_NR(self, params=None, **kwargs):
@@ -427,7 +462,8 @@ class Ppq_compiled:
         alone."""
         pdf_func = make_Ppq_densities_ER(F0=F0, eps=eps, V=V, p0=p0, p10=p10,
                                                q0=q0, q10=q10, table_handle=self.er_table_handle,
-                                               n_workers=self.n_workers)
+                                               n_workers=self.n_workers,
+                                               _chunks=self._density_chunks, _pool=self._density_pool)
         return pdf_func(self.ep_data, self.eq_data)
 
     def Ppq_normalized_densities_ER(self, params=None, **kwargs):

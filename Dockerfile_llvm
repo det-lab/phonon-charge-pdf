@@ -97,7 +97,16 @@ RUN python scripts/generate_version_include.py
 # interactive fpm invocations inside the container).  The flang-compiled
 # shared library references __kmpc_* symbols, and without -fopenmp at link
 # time the Python ctypes load of libphonon_charge_pdf.so fails.
-ENV FPM_LDFLAGS="-fopenmp"
+# -Wl,-rpath,$ORIGIN (adr/0007): libphonon_charge_pdf.so finds libassert.so/
+# libjulienne.so next to itself without LD_LIBRARY_PATH. Single-quoted, with
+# a literal backslash before $ORIGIN: Docker's own ENV substitution leaves a
+# single-quoted value alone, and fpm's own handling of FPM_LDFLAGS for this
+# compiler passes it through one more layer of shell substitution than
+# gfortran's --link-flag does (empirically -- a bare $ORIGIN here ends up as
+# garbage, not $ORIGIN, in the installed library's RUNPATH), so the one
+# backslash is needed to survive that extra layer, not to survive this ENV
+# instruction itself.
+ENV FPM_LDFLAGS='-fopenmp -Wl,-rpath,\$ORIGIN -Wl,--enable-new-dtags'
 
 # Now compile the fortran code.
 # The compiler is invoked as `flang`: the flang-new name was dropped in
@@ -106,8 +115,8 @@ ENV FPM_LDFLAGS="-fopenmp"
 # LD_LIBRARY_PATH is cleared for the compile: the Intel packages in the
 # conda env put their own (stripped) libLLVM on the path at activation,
 # which breaks the system flang with a symbol lookup error.
-RUN LD_LIBRARY_PATH="" fpm test --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host" \
-    && LD_LIBRARY_PATH="" fpm install --prefix=. --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host"
+RUN LD_LIBRARY_PATH="" fpm test --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host -cpp" \
+    && LD_LIBRARY_PATH="" fpm install --prefix=. --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host -cpp"
 
 # Needed to find the appropriate .so files from within python
 ENV LD_LIBRARY_PATH=/app/lib:$LD_LIBRARY_PATH

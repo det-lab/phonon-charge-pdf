@@ -525,6 +525,24 @@ contains
       res   = k*g / (1.0d0 + k*g)
   end function lindhard_yield_zfac
 
+  module procedure PpqFort_set_threads
+      ! adr/0005: a no-op under a build with no OpenMP (gfortran) -- see
+      ! this procedure's own interface comment (Ppq_fort_m.f90).
+#ifdef _OPENMP
+      use omp_lib, only : omp_set_num_threads
+      call omp_set_num_threads(n)
+#endif
+  end procedure PpqFort_set_threads
+
+  module procedure PpqFort_get_threads
+#ifdef _OPENMP
+      use omp_lib, only : omp_get_max_threads
+      n = omp_get_max_threads()
+#else
+      n = 1
+#endif
+  end procedure PpqFort_get_threads
+
   module procedure PpqFort_version
       major = version_major
       minor = version_minor

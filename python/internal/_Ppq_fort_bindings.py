@@ -47,6 +47,7 @@ import ctypes
 import math
 import os
 import sys
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
@@ -83,13 +84,15 @@ def _candidate_libs():
 def _load_library():
     """Load libphonon_charge_pdf.so, trying each of _candidate_libs() in turn.
 
-    The library has no SONAME and its RUNPATH points at nix store paths,
-    so its dependencies (libassert.so, libjulienne.so) can only be found
-    via LD_LIBRARY_PATH, which must be set before the Python process
-    starts:  LD_LIBRARY_PATH=lib python your_script.py
-    (LD_LIBRARY_PATH -- or DYLD_LIBRARY_PATH on macOS -- is also how the
-    bare-name candidate below finds the library itself, not just its
-    dependencies, when there's no repo checkout to find lib/ in.)
+    On Linux, the library's own RUNPATH ($ORIGIN, adr/0007) finds its
+    dependencies (libassert.so, libjulienne.so) right next to itself in
+    lib/, so LD_LIBRARY_PATH no longer needs to be set for that. On macOS,
+    adr/0007 doesn't apply yet (a separate item -- Mach-O's equivalent is
+    @loader_path, not $ORIGIN), so DYLD_LIBRARY_PATH is still required
+    there: DYLD_LIBRARY_PATH=lib python your_script.py
+    (LD_LIBRARY_PATH/DYLD_LIBRARY_PATH is also how the bare-name candidate
+    below finds the library itself, not just its dependencies, when
+    there's no repo checkout to find lib/ in.)
     """
     global _api
     if _api is not None:
@@ -138,6 +141,12 @@ def _load_library():
         ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int),
     ]
     _api.PpqFort_version.restype = None
+
+    _api.PpqFort_set_threads.argtypes = [ctypes.c_int]
+    _api.PpqFort_set_threads.restype = None
+
+    _api.PpqFort_get_threads.argtypes = [ctypes.POINTER(ctypes.c_int)]
+    _api.PpqFort_get_threads.restype = None
 
     _api.Ppq_region_NR.argtypes = [
         ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_double,  # ep_min, ep_max, eq_min, eq_max
@@ -220,7 +229,31 @@ def version():
     return (major.value, minor.value, patch.value)
 
 
-def make_Ppq_densities_NR(*, k, Z, F0, eps, V, p0, p10, q0, q10, table_handle=0, n_workers=None):
+def set_threads(n):
+    """adr/0005-openmp-is-the-thread-layer.md: set the number of OpenMP
+    threads every do concurrent loop runs with, in this process, from now
+    on -- the efficient way to use more than one core (OMP_NUM_THREADS
+    does the same thing, but only if set before OpenMP starts its
+    threads, i.e. before the first evaluation; this works at any point).
+    A no-op under a build with no OpenMP (gfortran -- see
+    "Building from source"); there pass n_workers > 1 to Ppq_compiled/
+    make_Ppq_densities_NR/ER instead, with OMP_NUM_THREADS=1."""
+    api = _load_library()
+    api.PpqFort_set_threads(n)
+
+
+def get_threads():
+    """The thread count set_threads (or OMP_NUM_THREADS, or the OpenMP
+    runtime's own default) currently governs do concurrent loops with, in
+    this process -- 1 under a build with no OpenMP (gfortran)."""
+    api = _load_library()
+    n = ctypes.c_int()
+    api.PpqFort_get_threads(ctypes.byref(n))
+    return n.value
+
+
+def make_Ppq_densities_NR(*, k, Z, F0, eps, V, p0, p10, q0, q10, table_handle=0, n_workers=1,
+                           _chunks=None, _pool=None):
     """
     Build pdf_func(Ep_flat, Eq_flat) -> values_flat backed by the Fortran
     Ppq_NR (nuclear recoil band PDF).  A genuine probability density, just
@@ -248,9 +281,25 @@ def make_Ppq_densities_NR(*, k, Z, F0, eps, V, p0, p10, q0, q10, table_handle=0,
         module and Ppq_fort.py should need to pass one directly.
 
     n_workers : int or None
-        Threads used for large requests.  Defaults to os.cpu_count().
-        Requests of <= 16 points bypass the pool (e.g. scalar calls from
-        scipy quadrature).
+        Python threads splitting large requests into chunks, on top of the
+        library's own OpenMP threading inside each chunk (adr/0005). Default
+        1: an ifx or flang build already parallelizes each call over the
+        events with OpenMP (OMP_NUM_THREADS; nearly linear, ~100x on 128
+        cores), and extra Python threads on top only add overhead -- each
+        one starts its own OpenMP team, so a higher default used to
+        oversubscribe the machine (os.cpu_count() threads x OMP_NUM_THREADS
+        each; measured 20x slower than OpenMP alone on a 128-core node, and
+        enough to abort with "OMP: Error #34" at the per-user thread limit).
+        A gfortran build has no OpenMP parallelism (`do concurrent` runs
+        serially -- see "Building from source"), so there pass n_workers > 1
+        (with OMP_NUM_THREADS=1) for any parallelism at all. None means
+        os.cpu_count(), for callers who opt in. Requests of <= 16 points
+        bypass the pool (e.g. scalar calls from scipy quadrature).
+
+    _chunks, _pool : internal, not for direct use. Ppq_compiled passes its
+        own cost_sorted_chunks(...)/ThreadPoolExecutor, precomputed once at
+        construction for its fixed ep_data/eq_data (adr/0008 item 3),
+        instead of letting every call here rebuild and tear both down.
 
     Invalid physics parameters (e.g. p10 < p0) surface as NaN in the
     returned array rather than being silently zeroed -- Ppq_NR's own
@@ -267,10 +316,11 @@ def make_Ppq_densities_NR(*, k, Z, F0, eps, V, p0, p10, q0, q10, table_handle=0,
     def _eval_chunk(ep, eq, out):
         api.Ppq_vector_NR(ep, eq, ep.size, *scalars, table_handle, out)
 
-    return _make_threaded_pdf(_eval_chunk, n_workers)
+    return _make_threaded_pdf(_eval_chunk, n_workers, chunks=_chunks, pool=_pool)
 
 
-def make_Ppq_densities_ER(*, F0, eps, V, p0, p10, q0, q10, table_handle=0, n_workers=None):
+def make_Ppq_densities_ER(*, F0, eps, V, p0, p10, q0, q10, table_handle=0, n_workers=1,
+                           _chunks=None, _pool=None):
     """Same as make_Ppq_densities_NR but for the Fortran Ppq_ER (gamma /
     ER band).  The yield is fixed at Y = 1 internally, so k and Z are not
     taken.  Also a full-plane density, not yet renormalized to a region --
@@ -283,7 +333,7 @@ def make_Ppq_densities_ER(*, F0, eps, V, p0, p10, q0, q10, table_handle=0, n_wor
     def _eval_chunk(ep, eq, out):
         api.Ppq_vector_ER(ep, eq, ep.size, *scalars, table_handle, out)
 
-    return _make_threaded_pdf(_eval_chunk, n_workers)
+    return _make_threaded_pdf(_eval_chunk, n_workers, chunks=_chunks, pool=_pool)
 
 
 class GLConvergenceError(RuntimeError):
@@ -520,6 +570,32 @@ def _load_erecoil_fit(fit, band):
     return fit, handle
 
 
+def warn_if_built_inside_mp_worker(class_name):
+    """adr/0008 item 4: detect the mistake of constructing a Ppq_compiled/
+    Ppq_densities at a script's top level when that script is being
+    re-imported as "__mp_main__" by a multiprocessing worker -- every
+    worker then re-runs the whole top level (reading data, loading
+    tables, ...) instead of just the pool's initializer. Walks the full
+    call stack, not just the immediate caller, so an indirect case (e.g.
+    construction inside a helper function that is itself called from
+    module level) is still caught. Fires only for this mistake:
+    construction inside a pool's initializer is a function frame (not
+    "<module>"), and an MPI rank runs the whole script as "__main__", not
+    "__mp_main__". Relies on CPython's own "__mp_main__" naming, stable
+    since Python 3.4; if that ever changes, this just stops firing."""
+    frame = sys._getframe(2)  # skip this frame and __init__'s own frame
+    while frame is not None:
+        if frame.f_code.co_name == "<module>" and frame.f_globals.get("__name__") == "__mp_main__":
+            warnings.warn(
+                f'{class_name} is being built by your script\'s top level inside a '
+                "multiprocessing worker, so every worker re-runs your whole setup. "
+                f'Put it under if __name__ == "__main__": and build {class_name} in '
+                'the pool\'s initializer. See docs/mcmc.md, "Running in parallel".',
+                RuntimeWarning, stacklevel=3)
+            return
+        frame = frame.f_back
+
+
 class Ppq_densities:
     """Region- and (optionally) fit-bound NR/ER density evaluator,
     backed by the same fast multi-threaded Ppq_vector_NR/ER as
@@ -543,15 +619,30 @@ class Ppq_densities:
     instances with different fits coexist in one process fine, under any
     concurrency pattern. See adr/0003-per-instance-perecoil-tables.md,
     adr/0012-perecoil-handles-register-a-fit-not-a-table.md.
+
+    n_workers : int or None
+        Passed straight through to make_Ppq_densities_NR/ER (see its own
+        docstring for the OpenMP-vs-Python-threads tradeoff, adr/0005).
+        Default 1.
     """
 
     def __init__(self, ep_range, eq_range, *,
-                 PErecoil_fit_NR=None, PErecoil_fit_ER=None, n_workers=None):
+                 PErecoil_fit_NR=None, PErecoil_fit_ER=None, n_workers=1):
+        warn_if_built_inside_mp_worker("Ppq_densities")
         self.ep_min, self.ep_max = ep_range
         self.eq_min, self.eq_max = eq_range
         self.n_workers = n_workers
         self.PErecoil_fit_NR, self.nr_table_handle = _load_erecoil_fit(PErecoil_fit_NR, "NR")
         self.PErecoil_fit_ER, self.er_table_handle = _load_erecoil_fit(PErecoil_fit_ER, "ER")
+
+    def __reduce__(self):
+        """adr/0008 item 1: fail loudly, not slowly -- same as
+        Ppq_compiled.__reduce__ (python/Ppq_fort.py); see its docstring."""
+        raise TypeError(
+            "Ppq_densities holds the registered tables; don't pass it to a pool. "
+            "Build one per worker process (initializer / every MPI rank), and give "
+            "the pool a module-level function of theta only. "
+            "See docs/mcmc.md, \"Running in parallel\".")
 
     def density_NR(self, ep_flat, eq_flat, *, k, Z, F0, eps, V, p0, p10, q0, q10):
         return make_Ppq_densities_NR(k=k, Z=Z, F0=F0, eps=eps, V=V, p0=p0, p10=p10,
@@ -564,7 +655,33 @@ class Ppq_densities:
                                      n_workers=self.n_workers)(ep_flat, eq_flat)
 
 
-def _make_threaded_pdf(eval_chunk, n_workers):
+def cost_sorted_chunks(ep, eq, n_workers):
+    """Index arrays splitting ep/eq into up to n_workers*4 chunks. Cost per
+    point scales with max(Ep, Eq): sort by cost and deal points
+    round-robin so every chunk gets a balanced mix."""
+    order = np.argsort(-np.maximum(ep, eq), kind="stable")
+    n_chunks = min(n_workers * 4, ep.size)
+    return [order[i::n_chunks] for i in range(n_chunks)]
+
+
+def _run_chunks(eval_chunk, ep, eq, out, chunks, pool):
+    def run(idx):
+        ep_c = np.ascontiguousarray(ep[idx])
+        eq_c = np.ascontiguousarray(eq[idx])
+        out_c = np.empty(idx.size, dtype=np.float64)
+        eval_chunk(ep_c, eq_c, out_c)
+        out[idx] = out_c
+
+    list(pool.map(run, chunks))
+
+
+def _make_threaded_pdf(eval_chunk, n_workers, *, chunks=None, pool=None):
+    """chunks/pool: precomputed by the caller and reused across calls
+    (adr/0008 item 3 -- Ppq_compiled's ep_data/eq_data are fixed for its
+    lifetime, so it pays cost_sorted_chunks and a persistent
+    ThreadPoolExecutor once, at construction, rather than every
+    likelihood evaluation). None (every other caller, whose points vary
+    call to call) means compute and tear both down fresh, as before."""
     def pdf(ep_flat, eq_flat):
         ep = np.ascontiguousarray(np.asarray(ep_flat, dtype=np.float64).ravel())
         eq = np.ascontiguousarray(np.asarray(eq_flat, dtype=np.float64).ravel())
@@ -573,22 +690,12 @@ def _make_threaded_pdf(eval_chunk, n_workers):
 
         if n <= 16 or n_workers <= 1:
             eval_chunk(ep, eq, out)
+        elif pool is not None:
+            _run_chunks(eval_chunk, ep, eq, out, chunks, pool)
         else:
-            # Cost per point scales with max(Ep, Eq): sort by cost and deal
-            # points round-robin so every chunk gets a balanced mix.
-            order = np.argsort(-np.maximum(ep, eq), kind="stable")
-            n_chunks = min(n_workers * 4, n)
-            chunks = [order[i::n_chunks] for i in range(n_chunks)]
-
-            def run(idx):
-                ep_c = np.ascontiguousarray(ep[idx])
-                eq_c = np.ascontiguousarray(eq[idx])
-                out_c = np.empty(idx.size, dtype=np.float64)
-                eval_chunk(ep_c, eq_c, out_c)
-                out[idx] = out_c
-
-            with ThreadPoolExecutor(max_workers=n_workers) as pool:
-                list(pool.map(run, chunks))
+            my_chunks = cost_sorted_chunks(ep, eq, n_workers)
+            with ThreadPoolExecutor(max_workers=n_workers) as my_pool:
+                _run_chunks(eval_chunk, ep, eq, out, my_chunks, my_pool)
 
         return out
 
