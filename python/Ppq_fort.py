@@ -102,7 +102,13 @@ class Ppq_compiled:
         interface itself -- ctypes/bind(c) only marshal simple scalars,
         not tuples, across that boundary.
     ep_data, eq_data : array_like
-        The fixed observed dataset this fit is evaluated against.
+        The fixed observed dataset this fit is evaluated against. Every
+        event must already be inside ep_range x eq_range (closed edges) and
+        finite -- construction raises ValueError naming the count, side,
+        and most extreme violating value otherwise, rather than silently
+        normalizing a density over events it was never meant to cover
+        (adr/0004-reject-data-outside-region.md). Cut your data to the
+        region yourself first; this never does it for you.
     norm_epsrel, norm_epsabs : float or None
         Convergence tolerance for the normalization integral's doubling-
         verified quadrature (see Ppq_region_NR's doc comment in
@@ -178,6 +184,7 @@ class Ppq_compiled:
         self.eq_min, self.eq_max = eq_range
         self.ep_data = np.ascontiguousarray(np.asarray(ep_data, dtype=np.float64))
         self.eq_data = np.ascontiguousarray(np.asarray(eq_data, dtype=np.float64))
+        self._check_region(ep_range, eq_range)
         self.norm_epsrel = norm_epsrel
         self.norm_epsabs = norm_epsabs
         self.n_workers = n_workers
@@ -195,6 +202,43 @@ class Ppq_compiled:
 
     def _tables(self):
         return [t for t in (self.Ppq_table_NR, self.Ppq_table_ER) if t is not None]
+
+    def _check_region(self, ep_range, eq_range):
+        """Raise ValueError (adr/0004) unless every (ep, eq) event is finite
+        and inside ep_range x eq_range -- the box the density is normalized
+        over, so an event outside it has no meaningful "normalized density"
+        at all, and including it would bias a likelihood with no visible
+        sign. Closed edges: a value exactly at ep_min/ep_max/eq_min/eq_max
+        is accepted (the density is defined there) -- a loader that cuts
+        with strict inequalities stays valid. Never cuts the data itself:
+        silently dropping events would change the dataset behind the
+        caller's back."""
+        ep, eq = self.ep_data, self.eq_data
+        problems = []
+        ep_finite, eq_finite = np.isfinite(ep), np.isfinite(eq)
+        if not np.all(ep_finite):
+            problems.append(f"{int(np.sum(~ep_finite))} of {ep.size} ep_data value(s) are not finite")
+        if not np.all(eq_finite):
+            problems.append(f"{int(np.sum(~eq_finite))} of {eq.size} eq_data value(s) are not finite")
+        finite = ep_finite & eq_finite
+        for axis, data, bound, label, cmp, extreme in (
+                ("ep", ep, self.ep_min, "below ep_min", np.less, np.min),
+                ("ep", ep, self.ep_max, "above ep_max", np.greater, np.max),
+                ("eq", eq, self.eq_min, "below eq_min", np.less, np.min),
+                ("eq", eq, self.eq_max, "above eq_max", np.greater, np.max)):
+            bad = finite & cmp(data, bound)
+            n = int(np.sum(bad))
+            if n:
+                problems.append(f"{n} of {data.size} {axis} value(s) are {label} ({bound!r}); "
+                                 f"most extreme: {float(extreme(data[bad]))!r}")
+        if problems:
+            raise ValueError(
+                "Ppq_compiled: data is not entirely inside ep_range x eq_range, so its "
+                "\"normalized density\" there would be a finite number with no meaning "
+                "(adr/0004-reject-data-outside-region.md) -- " + "; ".join(problems) +
+                ". Cut the data to the region first, e.g. "
+                "inside = (ep_data >= ep_min) & (ep_data <= ep_max) & "
+                "(eq_data >= eq_min) & (eq_data <= eq_max).")
 
     @staticmethod
     def _check_perecoil(band, norm_table, perecoil_fit):
@@ -238,6 +282,35 @@ class Ppq_compiled:
         if band == "ER":
             v.pop("k", None)
         return v
+
+    @staticmethod
+    def _resolve_params(params, kwargs, band, required):
+        """adr/0006: the density/integral methods below accept either a
+        single flat params dict (band-suffixed F0_NR/F0_ER, like
+        prior_bounds/check_points -- resolved via _band_view, extra keys
+        including analysis-only ones like a mixture fraction are ignored)
+        or this band's own keywords (unchanged) -- not both. A missing
+        required key raises KeyError naming it, either way; a bare "F0" in
+        the flat dict is rejected as ambiguous (which band is it for?)."""
+        if params is not None:
+            if kwargs:
+                raise TypeError("pass either a single flat params dict or keyword arguments, not both")
+            if "F0" in params:
+                raise ValueError('a bare "F0" key in the flat params dict is ambiguous -- '
+                                  "use F0_NR/F0_ER instead")
+            resolved = Ppq_compiled._band_view(params, band)
+            missing = [p for p in required if p not in resolved]
+            if missing:
+                raise KeyError(f"flat params dict is missing required key(s) for the {band} "
+                                f"band: {missing}")
+            return {p: resolved[p] for p in required}
+        extra = set(kwargs) - set(required)
+        if extra:
+            raise TypeError(f"unexpected keyword argument(s) for the {band} band: {sorted(extra)}")
+        missing = [p for p in required if p not in kwargs]
+        if missing:
+            raise KeyError(f"missing required keyword argument(s) for the {band} band: {missing}")
+        return kwargs
 
     def check_points(self, points):
         """Raise normgrid.PriorNotCoveredError unless every point is inside
@@ -300,13 +373,17 @@ class Ppq_compiled:
 
     # ---- NR (Ppq_NR) band ----
 
-    def Ppq_integral_NR(self, *, k, Z, F0, eps, V, p0, p10, q0, q10):
-        """Normalization: integral of Ppq_NR over this region."""
+    _NR_PARAMS = ("k", "Z", "F0", "eps", "V", "p0", "p10", "q0", "q10")
+
+    def Ppq_integral_NR(self, params=None, **kwargs):
+        """Normalization: integral of Ppq_NR over this region. Accepts
+        either the flat params dict (adr/0006, F0_NR/F0_ER) or this band's
+        own keywords (k, Z, F0, eps, V, p0, p10, q0, q10) -- not both."""
+        p = self._resolve_params(params, kwargs, "NR", self._NR_PARAMS)
         if self.Ppq_table_NR is not None:
-            return self.Ppq_table_NR(k=k, Z=Z, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10)
+            return self.Ppq_table_NR(**p)
         return Ppq_region_NR(self.ep_min, self.ep_max, self.eq_min, self.eq_max,
-                            **self._quadrature_tolerances(),
-                            k=k, Z=Z, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10,
+                            **self._quadrature_tolerances(), **p,
                             table_handle=self.nr_table_handle)
 
     def _Ppq_densities_NR(self, *, k, Z, F0, eps, V, p0, p10, q0, q10):
@@ -320,20 +397,26 @@ class Ppq_compiled:
                                                n_workers=self.n_workers)
         return pdf_func(self.ep_data, self.eq_data)
 
-    def Ppq_normalized_densities_NR(self, *, k, Z, F0, eps, V, p0, p10, q0, q10):
-        """_Ppq_densities_NR(...) / Ppq_integral_NR(...), elementwise."""
-        return (self._Ppq_densities_NR(k=k, Z=Z, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10)
-                / self.Ppq_integral_NR(k=k, Z=Z, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10))
+    def Ppq_normalized_densities_NR(self, params=None, **kwargs):
+        """_Ppq_densities_NR(...) / Ppq_integral_NR(...), elementwise.
+        Accepts either the flat params dict (adr/0006) or this band's own
+        keywords -- not both."""
+        p = self._resolve_params(params, kwargs, "NR", self._NR_PARAMS)
+        return self._Ppq_densities_NR(**p) / self.Ppq_integral_NR(**p)
 
     # ---- ER (Ppq_ER) band ----
 
-    def Ppq_integral_ER(self, *, F0, eps, V, p0, p10, q0, q10):
-        """Normalization: integral of Ppq_ER over this region."""
+    _ER_PARAMS = ("F0", "eps", "V", "p0", "p10", "q0", "q10")
+
+    def Ppq_integral_ER(self, params=None, **kwargs):
+        """Normalization: integral of Ppq_ER over this region. Accepts
+        either the flat params dict (adr/0006, F0_NR/F0_ER) or this band's
+        own keywords (F0, eps, V, p0, p10, q0, q10) -- not both."""
+        p = self._resolve_params(params, kwargs, "ER", self._ER_PARAMS)
         if self.Ppq_table_ER is not None:
-            return self.Ppq_table_ER(F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10)
+            return self.Ppq_table_ER(**p)
         return Ppq_region_ER(self.ep_min, self.ep_max, self.eq_min, self.eq_max,
-                            **self._quadrature_tolerances(),
-                            F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10,
+                            **self._quadrature_tolerances(), **p,
                             table_handle=self.er_table_handle)
 
     def _Ppq_densities_ER(self, *, F0, eps, V, p0, p10, q0, q10):
@@ -347,7 +430,9 @@ class Ppq_compiled:
                                                n_workers=self.n_workers)
         return pdf_func(self.ep_data, self.eq_data)
 
-    def Ppq_normalized_densities_ER(self, *, F0, eps, V, p0, p10, q0, q10):
-        """_Ppq_densities_ER(...) / Ppq_integral_ER(...), elementwise."""
-        return (self._Ppq_densities_ER(F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10)
-                / self.Ppq_integral_ER(F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10))
+    def Ppq_normalized_densities_ER(self, params=None, **kwargs):
+        """_Ppq_densities_ER(...) / Ppq_integral_ER(...), elementwise.
+        Accepts either the flat params dict (adr/0006) or this band's own
+        keywords -- not both."""
+        p = self._resolve_params(params, kwargs, "ER", self._ER_PARAMS)
+        return self._Ppq_densities_ER(**p) / self.Ppq_integral_ER(**p)
