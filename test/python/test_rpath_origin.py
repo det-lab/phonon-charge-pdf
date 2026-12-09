@@ -44,13 +44,25 @@ else:
           [line for line in readelf.stdout.splitlines() if "RUNPATH" in line or "RPATH" in line])
 
     env = dict(os.environ)
-    env.pop("LD_LIBRARY_PATH", None)
+    # Drop only the repo's own lib/ from LD_LIBRARY_PATH -- that's the
+    # directory adr/0007 means the library no longer needs listed there.
+    # Don't wipe the variable outright: a portable Python build (as used
+    # in CI) can have its own entries there for its own shared libraries
+    # (e.g. libpython itself), unrelated to this test, and removing those
+    # breaks the interpreter before it ever reaches our import.
+    lib_dir = os.path.join(REPO_ROOT, "lib")
+    remaining = [p for p in env.get("LD_LIBRARY_PATH", "").split(os.pathsep)
+                 if p and os.path.abspath(p) != os.path.abspath(lib_dir)]
+    if remaining:
+        env["LD_LIBRARY_PATH"] = os.pathsep.join(remaining)
+    else:
+        env.pop("LD_LIBRARY_PATH", None)
     env["PYTHONPATH"] = os.pathsep.join(
         [os.path.join(REPO_ROOT, "python", "internal"), os.path.join(REPO_ROOT, "python")])
     result = subprocess.run(
         [sys.executable, "-c", "from _Ppq_fort_bindings import version; print(version())"],
         cwd=REPO_ROOT, env=env, capture_output=True, text=True)
-    check("the library loads and a version call succeeds with no LD_LIBRARY_PATH set",
+    check("the library loads and a version call succeeds with no repo lib/ in LD_LIBRARY_PATH",
           result.returncode == 0, result.stderr[-300:] if result.returncode else "")
 
 print()
