@@ -1,6 +1,6 @@
 # 0005. OpenMP is the thread layer: `n_workers` defaults to 1, plus `set_threads()`
 
-Status: Proposed
+Status: Accepted
 Date: 2026-11-09
 
 ## Context

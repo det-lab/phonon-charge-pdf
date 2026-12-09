@@ -65,9 +65,19 @@ jobs:
           # above, same reasoning as macos-14 before it. The macos-15 (Apple
           # Silicon) entry below already gives real flang-on-macOS signal,
           # with a working bottle, in a couple of minutes.
+          #
+          # version: latest, not a real pin -- Homebrew's `flang` formula is
+          # unversioned and depends on the unversioned `llvm` formula, not
+          # any `llvm@N`; there is no `flang@N`. (This used to say 21 and
+          # `brew install llvm@21 flang`, but llvm@21 was never actually
+          # used -- it's keg-only and nothing here reads its path; the
+          # CFLAGS/PATH below come from plain `flang`'s own Cellar/opt
+          # entries, whatever LLVM version that formula currently depends
+          # on. Confirmed in CI: `flang`'s own Cellar entry was 23.1.7 while
+          # llvm@21 sat installed but unlinked and unread.)
           - os: macos-15
             compiler: flang
-            version: 21
+            version: latest
 
           # https://hub.docker.com/r/snowstep/llvm/tags
           #
@@ -162,7 +172,7 @@ jobs:
       if: contains(matrix.os, 'macos') && matrix.compiler == 'flang'
       run: |
         set -x
-        brew install llvm@${COMPILER_VERSION} flang
+        brew install flang
         # workaround issue #228: clang cannot find homebrew flang's C header
         for p in /opt/homebrew /usr/local $(brew --prefix) ; do find $p/Cellar/flang -name ISO_Fortran_binding.h 2>/dev/null || true ; done
         echo "CFLAGS=-I$(dirname $(find $(brew --prefix)/Cellar/flang -name ISO_Fortran_binding.h | head -1)) ${CFLAGS}" >> "$GITHUB_ENV"
@@ -170,7 +180,7 @@ jobs:
         echo "PATH=$(brew --prefix)/opt/llvm/bin:${PATH}" >> "$GITHUB_ENV"
 
     - name: Checkout code
-      uses: actions/checkout@v4
+      uses: actions/checkout@v5
       with:
         # setuptools-scm (pyproject.toml) derives the package version from
         # the nearest git tag. This step runs after the dependency-install
@@ -186,19 +196,48 @@ jobs:
     - name: Setup Compilers
       run: |
         set -x
+        # -cpp/-fpp/--cpp: enables the preprocessor, which
+        # PpqFort_set_threads/get_threads's #ifdef _OPENMP guard
+        # (adr/0005-openmp-is-the-thread-layer.md) needs to parse at all.
+        # ifx's own -coarray flag apparently defines _OPENMP on its own
+        # (observed in CI, not assumed -- the real omp_lib branch compiled
+        # in with no -qopenmp anywhere), so PpqFort_set_threads/get_threads'
+        # omp_get_max_threads/omp_set_num_threads calls need the real
+        # runtime actually linked in via -qopenmp too, not just the
+        # preprocessor macro satisfied; without it, fpm test's own
+        # executables (driver, profile_driver, profile_region) fail to
+        # link with "undefined reference to omp_get_max_threads".
+        # -DHAVE_MULTI_IMAGE_SUPPORT=0: this project never runs with more
+        # than one coarray image, so julienne's own this_image()/
+        # num_images() calls are compiled out (see julienne's own use of
+        # the macro). ifx 2025.2.2 and later fail to link driver/
+        # profile_driver/profile_region with "undefined reference to
+        # for_rtl_ICAF_BROADCAST_OP_DESCR" once -qopenmp is added above
+        # (2025.2.0 doesn't hit this -- an ifx-version-specific interaction
+        # between -coarray's runtime and -qopenmp, confirmed in CI, not
+        # assumed); matches the same define Dockerfile_intel/
+        # Dockerfile_tau_intel/Makefile's install-ifx already use for ifx.
+        #
+        # $GITHUB_ENV doesn't accumulate repeated writes to the same key
+        # within one step -- the last "FFLAGS=..." line wins for later
+        # steps, not a fold over all of them (confirmed in CI: FFLAGS
+        # downstream was just the single last value appended here, every
+        # earlier one silently dropped). Build FFLAGS up in a local shell
+        # variable and write it to $GITHUB_ENV exactly once per branch.
         if test "$FC" = "flang" ; then \
           echo "FPM_FC=flang-new" >> "$GITHUB_ENV" ; \
+          NEW_FFLAGS="-cpp $FFLAGS" ; \
         elif test "$FC" = "ifx" ; then \
           echo "FPM_FC=ifx" >> "$GITHUB_ENV" ; \
-          echo "FFLAGS=-fpp $FFLAGS" >> "$GITHUB_ENV" ; \
-          echo "FFLAGS=-coarray $FFLAGS" >> "$GITHUB_ENV" ; \
+          NEW_FFLAGS="-fpp -coarray -qopenmp -DHAVE_MULTI_IMAGE_SUPPORT=0 $FFLAGS" ; \
         elif test "$FC" = "lfortran" ; then \
           echo "FPM_FC=lfortran" >> "$GITHUB_ENV" ; \
-          echo "FFLAGS=--cpp $FFLAGS" >> "$GITHUB_ENV" ; \
+          NEW_FFLAGS="--cpp $FFLAGS" ; \
         else \
           echo "FPM_FC=gfortran-${COMPILER_VERSION}" >> "$GITHUB_ENV" ; \
-          echo "FFLAGS=-ffree-line-length-0 $FFLAGS" >> "$GITHUB_ENV" ; \
+          NEW_FFLAGS="-ffree-line-length-0 -cpp $FFLAGS" ; \
         fi
+        echo "FFLAGS=$NEW_FFLAGS" >> "$GITHUB_ENV"
         if test -n "${{ matrix.error_stop_code }}" ; then \
           echo "ERROR_STOP_CODE=${{ matrix.error_stop_code }}" >> "$GITHUB_ENV" ; \
         else \
@@ -277,7 +316,7 @@ jobs:
     #   is a separate problem from wiring Python into CI; left for later.
     - name: Install Python
       if: ${{ !contains(matrix.container, 'phhargrove') && matrix.compiler != 'ifx' }}
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v6
       with:
         python-version: '3.12'
 
@@ -316,7 +355,41 @@ jobs:
       if: ${{ !contains(matrix.container, 'phhargrove') && matrix.compiler != 'ifx' }}
       run: |
         set -x
-        fpm install --prefix=. ${FPM_FLAGS} --flag "$FFLAGS"
+        # fpm's build cache is keyed on --flag, not --link-flag: the
+        # "Build and Test" step just above already built
+        # libphonon_charge_pdf.so (with no --link-flag at all) under the
+        # same --flag, so fpm install below would otherwise just copy
+        # that cached .so instead of relinking it with the rpath flag --
+        # confirmed via readelf (RUNPATH entirely absent, not malformed)
+        # against the exact failing container/fpm version, not assumed.
+        rm -rf build
+        # adr/0007: RUNPATH $ORIGIN (ELF only -- macOS's Mach-O equivalent,
+        # @loader_path, is a separate item per the ADR itself), so
+        # libphonon_charge_pdf.so finds libassert.so/libjulienne.so next to
+        # itself without LD_LIBRARY_PATH. $ORIGIN must reach the linker
+        # literally, not expanded by the shell as a variable -- but how
+        # much escaping that needs is compiler-specific, empirically:
+        # gfortran's --link-flag only needs one backslash (\$ORIGIN), but
+        # flang's (and ifx's, assumed to match -- both clang-driver-based)
+        # own handling of --link-flag passes it through one more shell
+        # substitution, needing a second backslash to survive that (a bare
+        # $ORIGIN, or a single-escaped \$ORIGIN, both reach ld as garbage
+        # for flang -- confirmed via readelf, not assumed).
+        if [ "${{ contains(matrix.os, 'macos') }}" = "true" ] ; then
+          fpm install --prefix=. ${FPM_FLAGS} --flag "$FFLAGS"
+        elif [ "${{ matrix.compiler }}" = "gfortran" ] ; then
+          fpm install --prefix=. ${FPM_FLAGS} --flag "$FFLAGS" \
+            --link-flag "-Wl,-rpath,\$ORIGIN -Wl,--enable-new-dtags"
+        else
+          fpm install --prefix=. ${FPM_FLAGS} --flag "$FFLAGS" \
+            --link-flag "-Wl,-rpath,\\\$ORIGIN -Wl,--enable-new-dtags"
+        fi
+
+    - name: Validate RUNPATH $ORIGIN (adr/0007)
+      if: ${{ !contains(matrix.container, 'phhargrove') && matrix.compiler != 'ifx' }}
+      run: |
+        set -x
+        "$pythonLocation/bin/python" test/python/test_rpath_origin.py
 
     - name: Validate Ppq_py.py against the compiled library
       if: ${{ !contains(matrix.container, 'phhargrove') && matrix.compiler != 'ifx' }}

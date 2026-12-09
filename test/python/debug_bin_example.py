@@ -11,7 +11,6 @@ Edit BIN and PARAMS below to match the case you're debugging, then run:
     LD_LIBRARY_PATH=lib python test/python/debug_bin_example.py
 """
 
-import os
 import sys
 from pathlib import Path
 
@@ -38,11 +37,11 @@ PARAMS = dict(
 # The bin reported as ~0: (Ep_min, Ep_max, Eq_min, Eq_max).
 BIN = (64.17183111582968, 66.41909324688707, 33.49076000562251, 184.4618870920465)
 
-# n_workers here only threads the PDF's internal batched grid evaluation
-# (debug_bin's brute-force reference calls it with tens of thousands of
-# points at once); the quad-driven calls are all single points and are
-# unaffected, so this doesn't change what debug_bin demonstrates.
-pdf_fort = make_Ppq_densities_ER(**PARAMS, n_workers=os.cpu_count())
+# n_workers=1: OpenMP (not Python threads) is the efficient layer for the
+# PDF's internal batched grid evaluation now (adr/0005) -- the quad-driven
+# calls are all single points and are unaffected either way, so this
+# doesn't change what debug_bin demonstrates.
+pdf_fort = make_Ppq_densities_ER(**PARAMS, n_workers=1)
 ridge_breakpoints = make_ridge_breakpoints_ER(
     eps=PARAMS["eps"], V=PARAMS["V"],
     p0=PARAMS["p0"], p10=PARAMS["p10"],
