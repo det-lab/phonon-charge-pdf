@@ -1,6 +1,6 @@
 # 0007. The shared library finds its own dependencies (`RUNPATH $ORIGIN`)
 
-Status: Proposed
+Status: Accepted
 Date: 2026-11-09
 
 ## Context

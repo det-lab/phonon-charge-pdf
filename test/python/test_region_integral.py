@@ -61,12 +61,12 @@ def quad_reference(band, ep_min, ep_max, eq_min, eq_max, params):
     the raw integral).  Also cross-checks against debug_bin's independent
     brute-force Simpson grid_ref."""
     if band == "NR":
-        pdf_func = make_Ppq_densities_NR(**params, n_workers=os.cpu_count())
+        pdf_func = make_Ppq_densities_NR(**params, n_workers=1)
         ridge = make_ridge_breakpoints_NR(**{k: params[k] for k in
                                              ("k", "Z", "eps", "V", "p0", "p10", "q0", "q10")},
                                         erecoil_max=700.0, n_window_widths=10.0)
     else:
-        pdf_func = make_Ppq_densities_ER(**params, n_workers=os.cpu_count())
+        pdf_func = make_Ppq_densities_ER(**params, n_workers=1)
         ridge = make_ridge_breakpoints_ER(**{k: params[k] for k in
                                            ("eps", "V", "p0", "p10", "q0", "q10")},
                                         erecoil_max=700.0, n_window_widths=10.0)

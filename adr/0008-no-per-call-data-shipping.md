@@ -1,6 +1,6 @@
 # 0008. Parallel workers build their own Ppq_compiled; it refuses to be pickled and flags unguarded scripts
 
-Status: Proposed
+Status: Accepted
 Date: 2026-11-09
 
 ## Context
