@@ -64,12 +64,10 @@ def unpack(theta):
     return p
 
 def loglike(p):
-    # Ppq_normalized_densities_NR's own parameter is just "F0" (it's already
-    # NR-specific, nothing to disambiguate) -- p's F0_NR becomes that one
-    # call's F0 right here, the only place the rename has to happen.
-    normalized = fit_pdf.Ppq_normalized_densities_NR(
-        k=p["k"], Z=p["Z"], F0=p["F0_NR"], eps=p["eps"], V=p["V"],
-        p0=p["p0"], p10=p["p10"], q0=p["q0"], q10=p["q10"])
+    # Ppq_normalized_densities_NR takes the same flat dict p already is --
+    # it picks k, Z, F0_NR, eps, V, p0, p10, q0, q10 itself and ignores the
+    # rest, so there's no rename to keep in sync (adr/0006).
+    normalized = fit_pdf.Ppq_normalized_densities_NR(p)
     return np.sum(np.log(normalized))
 
 def neg_log_posterior(theta):
@@ -100,11 +98,28 @@ nonzero before trusting a fit) on the same `fit_pdf`, pass `Ppq_table_ER=` too a
 `F0_ER` to `BOUNDS` — same shape, just the other band's table/bound. Build `fit_pdf` once,
 outside the fit loop; call its methods once per step, inside.
 
+A mixture model (one dataset, per-event fractional NR/ER band membership — e.g. Cf-252's
+anti-coincidence spectrum, mostly NR with a small ER leakage fraction) sums each band's
+*normalized density*, weighted by that fraction, inside the one `np.log(...)` — not two
+separate `loglike` terms added together (that's the joint-fit case below, for two
+*independent* datasets):
+
+```python
+def loglike_mixture(p):
+    # p["efrac"]: this dataset's ER fraction -- an analysis-only parameter,
+    # not a Ppq_* keyword; Ppq_normalized_densities_NR/ER ignore it (adr/0006).
+    nr = fit_pdf.Ppq_normalized_densities_NR(p)
+    er = fit_pdf.Ppq_normalized_densities_ER(p)
+    mixed = (1 - p["efrac"]) * nr + p["efrac"] * er
+    return np.sum(np.log(mixed))
+```
+
 For a joint fit across both bands (independent NR/ER datasets, each with its own
-likelihood), sum their log-likelihoods: `loglike_NR(p) + loglike_ER(p)`, each built the
-same way `loglike` is above from its own `Ppq_normalized_densities_NR`/`_ER` call. A
-mixture model (one dataset, per-event fractional band membership) needs more than this —
-that's specific to your own analysis, not something this page can show generically.
+`fit_pdf` — e.g. Cf-252's mixture above plus a separate Ba-133 ER calibration), sum each
+dataset's own log-likelihood instead: `loglike_cf(p) + loglike_ba(p)`, each built the same
+way `loglike`/`loglike_mixture` above are. See
+[`nrFanoII_paper2022/MCMC_demo/model.py`](https://github.com/villano-lab/nrFanoII_paper2022/tree/master/MCMC_demo)
+for a complete worked version of both.
 
 ## The parameter box (step 2)
 
@@ -132,6 +147,16 @@ table or without — has to **keep every parameter inside the box, with `p10 >= 
 swallow and retry past) — either way, never let the optimizer evaluate a violating point
 in the first place. [MCMC](mcmc.md) enforces the identical rules, just through
 `log_prior` instead of inline in the objective.
+
+Without a table (quadrature instead), `Ppq_integral_NR`/`_ER` can also raise
+`GLConvergenceError` (adr/0009-convergence-errors-in-likelihoods.md) — unlike
+`OutOfBoxError`, an ordinary, catchable exception, but `neg_log_posterior` should still
+never catch it: `except GLConvergenceError: return np.inf` would make a numerical failure
+look like a bad parameter choice to the optimizer, which can stop early or steer away from
+a genuinely good fit for no physical reason. Let it propagate instead — it stops the fit
+with the full parameter set and tolerances in the message, reproducible from the log alone
+— and fix it with a looser `norm_epsrel`/`norm_epsabs` or a table, never a silent `inf`.
+[MCMC](mcmc.md#walkthrough) says more about this, including under MPI.
 
 `BOUNDS` is `{name: (lo, hi)}` in physical units, flat — the same convention
 `generate_events()` already uses for its `F0_NR`/`F0_ER` keyword arguments: `F0` is the one

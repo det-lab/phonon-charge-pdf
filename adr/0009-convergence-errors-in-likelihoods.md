@@ -1,6 +1,6 @@
 # 0009. What a fit or MCMC does when the region integral can't converge
 
-Status: Proposed
+Status: Accepted
 Date: 2026-11-09
 
 ## Context

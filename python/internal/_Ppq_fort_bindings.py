@@ -341,7 +341,9 @@ def Ppq_region_NR(ep_min, ep_max, eq_min, eq_max, *,
         raise GLConvergenceError(
             f"Ppq_region_NR: Gauss-Legendre doubling did not converge to epsrel={epsrel!r}, "
             f"epsabs={epsabs!r} by order 256 over Ep in [{ep_min},{ep_max}], "
-            f"Eq in [{eq_min},{eq_max}] -- try a looser tolerance for this region.")
+            f"Eq in [{eq_min},{eq_max}], at k={k!r}, Z={Z!r}, F0={F0!r}, eps={eps!r}, V={V!r}, "
+            f"p0={p0!r}, p10={p10!r}, q0={q0!r}, q10={q10!r} -- try a looser tolerance for "
+            f"this region, or a table (adr/0009-convergence-errors-in-likelihoods.md).")
     return res
 
 
@@ -357,7 +359,9 @@ def Ppq_region_ER(ep_min, ep_max, eq_min, eq_max, *,
         raise GLConvergenceError(
             f"Ppq_region_ER: Gauss-Legendre doubling did not converge to epsrel={epsrel!r}, "
             f"epsabs={epsabs!r} by order 256 over Ep in [{ep_min},{ep_max}], "
-            f"Eq in [{eq_min},{eq_max}] -- try a looser tolerance for this region.")
+            f"Eq in [{eq_min},{eq_max}], at F0={F0!r}, eps={eps!r}, V={V!r}, p0={p0!r}, "
+            f"p10={p10!r}, q0={q0!r}, q10={q10!r} -- try a looser tolerance for this region, "
+            f"or a table (adr/0009-convergence-errors-in-likelihoods.md).")
     return res
 
 
@@ -401,8 +405,10 @@ def Ppq_region_NR_with_error(ep_min, ep_max, eq_min, eq_max, *,
         raise GLConvergenceError(
             f"Ppq_region_NR_with_error: Gauss-Legendre doubling did not converge to "
             f"epsrel={epsrel!r}, epsabs={epsabs!r} by order 256 over Ep in [{ep_min},{ep_max}], "
-            f"Eq in [{eq_min},{eq_max}] (last residual: {error_estimate.value!r}) -- "
-            f"try a looser tolerance for this region.",
+            f"Eq in [{eq_min},{eq_max}], at k={k!r}, Z={Z!r}, F0={F0!r}, eps={eps!r}, V={V!r}, "
+            f"p0={p0!r}, p10={p10!r}, q0={q0!r}, q10={q10!r} (last residual: "
+            f"{error_estimate.value!r}) -- try a looser tolerance for this region, or a table "
+            f"(adr/0009-convergence-errors-in-likelihoods.md).",
             error_estimate=error_estimate.value)
     return res.value, error_estimate.value
 
@@ -422,8 +428,10 @@ def Ppq_region_ER_with_error(ep_min, ep_max, eq_min, eq_max, *,
         raise GLConvergenceError(
             f"Ppq_region_ER_with_error: Gauss-Legendre doubling did not converge to "
             f"epsrel={epsrel!r}, epsabs={epsabs!r} by order 256 over Ep in [{ep_min},{ep_max}], "
-            f"Eq in [{eq_min},{eq_max}] (last residual: {error_estimate.value!r}) -- "
-            f"try a looser tolerance for this region.",
+            f"Eq in [{eq_min},{eq_max}], at F0={F0!r}, eps={eps!r}, V={V!r}, p0={p0!r}, "
+            f"p10={p10!r}, q0={q0!r}, q10={q10!r} (last residual: {error_estimate.value!r}) -- "
+            f"try a looser tolerance for this region, or a table "
+            f"(adr/0009-convergence-errors-in-likelihoods.md).",
             error_estimate=error_estimate.value)
     return res.value, error_estimate.value
 
