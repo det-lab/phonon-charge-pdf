@@ -11,7 +11,9 @@ and ER bands.
 
 Also checks that the doubling loop's error-stop safety net actually
 fires on a synthetically unconvergeable request rather than silently
-returning a wrong answer.
+returning a wrong answer -- both at the raw binding and, per
+adr/0009-convergence-errors-in-likelihoods.md, through Ppq_compiled
+itself, with the physics parameters in GLConvergenceError's message.
 
 Run from the repository root with:
   LD_LIBRARY_PATH=lib python test/python/test_region_integral.py
@@ -134,6 +136,43 @@ def run_nonconvergence_check():
     return fired
 
 
+def run_compiled_nonconvergence_check():
+    """adr/0009's own verification bullet: a forced non-convergence must
+    raise through Ppq_compiled.Ppq_normalized_densities_NR itself (not
+    just the raw _Ppq_fort_bindings.Ppq_region_NR binding
+    run_nonconvergence_check above already covers), with the physics
+    parameters in the message -- the whole point of enriching
+    GLConvergenceError's message (adr/0009) is that the failing point is
+    reproducible from a fit/MCMC log alone, so this confirms that message
+    actually reaches the caller through the real entrypoint, not just the
+    binding underneath it."""
+    print(f"\n{'='*70}")
+    print("adr/0009: GLConvergenceError through Ppq_compiled, with parameters in the message")
+    print(f"{'='*70}")
+    script = (
+        "import sys; sys.path.insert(0, 'python/internal'); sys.path.insert(0, 'python'); "
+        "from Ppq_fort import Ppq_compiled; "
+        "from erecoil_fit import CF252_BIEXPONENTIAL_NR, CF252_BIEXPONENTIAL_ER; "
+        "fit_pdf = Ppq_compiled((2.0, 200.0), (4.0, 100.0), [10.0], [5.0], "
+        "PErecoil_fit_NR=CF252_BIEXPONENTIAL_NR, PErecoil_fit_ER=CF252_BIEXPONENTIAL_ER, "
+        "norm_epsrel=1e-300, norm_epsabs=0.0); "
+        "fit_pdf.Ppq_normalized_densities_NR(k=0.18, Z=32.0, F0=0.122, eps=3.0e-3, V=3.0, "
+        "p0=0.06421907, p10=0.48998486, q0=0.23718488, q10=0.27093151)"
+    )
+    proc = subprocess.run([sys.executable, "-c", script], cwd=REPO_ROOT,
+                           capture_output=True, text=True,
+                           env={**os.environ, "LD_LIBRARY_PATH": os.path.join(REPO_ROOT, "lib")})
+    fired = proc.returncode != 0 and "did not converge" in proc.stderr
+    has_params = fired and all(s in proc.stderr for s in
+                               ("k=0.18", "F0=0.122", "p0=0.0642", "q10=0.2709"))
+    ok = fired and has_params
+    print(f"    exit code: {proc.returncode}")
+    print(f"    stderr tail: {proc.stderr.strip().splitlines()[-1] if proc.stderr.strip() else '(empty)'}")
+    print(f"    {'PASS' if ok else 'FAIL'} -- GLConvergenceError "
+          f"{'fired with parameters in the message' if ok else 'did NOT fire with parameters (as expected)'}")
+    return ok
+
+
 def run_invalid_input_check():
     """Confirms invalid parameter sets error out immediately (seconds, not
     minutes) with a clear message.  Before the guard existed, p10 < p0
@@ -178,10 +217,11 @@ if __name__ == "__main__":
     ok_nr = run("NR", PARAMS_NR, Ppq_region_NR)
     ok_er = run("ER", PARAMS_ER, Ppq_region_ER)
     ok_safety_net = run_nonconvergence_check()
+    ok_compiled_safety_net = run_compiled_nonconvergence_check()
     ok_guard = run_invalid_input_check()
 
     print(f"\n{'='*70}")
-    if ok_nr and ok_er and ok_safety_net and ok_guard:
+    if ok_nr and ok_er and ok_safety_net and ok_compiled_safety_net and ok_guard:
         print("ALL PASS")
     else:
         print("FAILURES ABOVE")
