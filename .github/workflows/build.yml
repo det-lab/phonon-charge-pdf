@@ -3,17 +3,27 @@
 
 name: Build
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main, develop]   # post-merge sanity builds only -- see below
+  pull_request: {}
 
-# A push to a branch with an open PR fires both push and pull_request --
-# otherwise two full, identical compiler-matrix runs per push. head_ref is
-# only set for pull_request events (the PR's source branch, as a bare
-# name); it falls back to ref_name (also a bare name, e.g.
-# "feature/erecoil-table-pdf") for push events -- NOT ref, which carries
-# a "refs/heads/" prefix push events have and pull_request events don't,
-# so the two would never actually match. cancel-in-progress means a newer
-# push supersedes an older run of the same branch instead of letting both
-# finish.
+# A feature/PR branch gets exactly one run, from pull_request -- push is
+# scoped to main/develop (post-merge sanity builds, which have no PR of
+# their own to run under) so a push to an open PR's branch doesn't also
+# fire a second, redundant push-triggered run of the same commit. That
+# used to rely on the concurrency group below to cancel the duplicate
+# instead of not creating it -- cancelled, but harmless on its own, except
+# that develop's branch ruleset's required-status-checks evaluation
+# counts a cancelled run of a required context as a failure even when a
+# newer run of the same context on the same commit succeeded, so a PR
+# branch's own push-triggered duplicate could permanently block its merge
+# (discovered on PR #62 after the matrix trim; the push-run's "cancelled"
+# conclusion, not any real failure, was what the ruleset was reacting to).
+# The concurrency group still matters for genuinely rapid pushes to the
+# same branch (superseding an in-progress run with a newer one), so it
+# stays -- it just no longer needs to dedupe push vs. pull_request, since
+# a PR branch no longer gets both.
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
