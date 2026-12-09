@@ -1,6 +1,6 @@
 # 0006. One flat parameter dict through every Ppq_compiled method
 
-Status: Proposed
+Status: Accepted
 Date: 2026-11-09
 
 ## Context

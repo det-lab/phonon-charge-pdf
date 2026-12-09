@@ -1,6 +1,6 @@
 # 0004. Ppq_compiled rejects data outside its region
 
-Status: Proposed
+Status: Accepted
 Date: 2026-11-09
 
 ## Context

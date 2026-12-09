@@ -22,10 +22,24 @@ This uses [emcee](https://emcee.readthedocs.io/) (`pip install emcee` -- not a
 `prior_bounds`, `check_points()`, and `OutOfBoxError`/`PriorNotCoveredError` mean — the
 rules are identical for MCMC, just enforced through `log_prior` below instead of inline in
 the objective (as [Fitting](fitting.md) does for a point estimate). Both kill the process
-rather than raise a catchable exception (adr/0017) — exactly like `GLConvergenceError`
-(see [Testing goodness of fit](goodness-of-fit.md)), nothing in `log_prior` or `log_prob`
-should try to catch either; have `log_prior` return `-inf` for a point outside the prior
-*before* the likelihood ever gets called, the same way the walkthrough below does.
+rather than raise a catchable exception (adr/0017); have `log_prior` return `-inf` for a
+point outside the prior *before* the likelihood ever gets called, the same way the
+walkthrough below does.
+
+`GLConvergenceError` (see [Testing goodness of fit](goodness-of-fit.md)) is different: an
+ordinary, catchable exception, not an `adr/0017` process-kill — but `log_prior`/`log_prob`
+should still never catch it (adr/0009-convergence-errors-in-likelihoods.md). `-inf` means
+"outside the prior", nothing else; `except GLConvergenceError: return -np.inf` would make a
+numerical failure look like a physical one, silently biasing the posterior away from that
+region with no record of why. Let it propagate instead: it stops the chain with the full
+parameter set and tolerances in the message (reproducible from the log alone), and the fix
+is a looser `norm_epsrel`/`norm_epsabs` or a wider/finer table, never a silent `-inf`. Using
+an HDF5 backend (`emcee.backends.HDFBackend`, below) means a chain stopped this way has lost
+nothing — resume it after the fix instead of rerunning from scratch. Under MPI, a worker
+raising `GLConvergenceError` doesn't hang the job: schwimmbad's `MPIPool` already prints the
+traceback and calls `MPI.COMM_WORLD.Abort()` on an uncaught exception in a worker (verified
+against its source), tearing down every rank -- no extra `mpirun`/`srun` flag needed for
+that.
 
 ```python
 import numpy as np
@@ -67,9 +81,10 @@ def log_prior(theta):                             # 2. -inf outside the hard bou
 
 def log_likelihood(theta):
     p = unpack(theta)
-    normalized = fit_pdf.Ppq_normalized_densities_NR(
-        k=p["k"], Z=p["Z"], F0=p["F0_NR"], eps=p["eps"], V=p["V"],
-        p0=p["p0"], p10=p["p10"], q0=p["q0"], q10=p["q10"])
+    # Ppq_normalized_densities_NR takes the same flat dict p already is --
+    # it picks k, Z, F0_NR, eps, V, p0, p10, q0, q10 itself and ignores the
+    # rest, so there's no rename to keep in sync (adr/0006).
+    normalized = fit_pdf.Ppq_normalized_densities_NR(p)
     return np.sum(np.log(normalized))
 
 def log_prob(theta):                              # 3. the prior first: fit_pdf never sees
@@ -87,7 +102,12 @@ start = theta0 + 1e-4 * rng.standard_normal((n_walkers, n_dim))
 
 fit_pdf.check_points({name: start[:, i] for i, name in enumerate(PARAM_NAMES)})
 
-sampler = emcee.EnsembleSampler(n_walkers, n_dim, log_prob)
+# An HDF5 backend means a GLConvergenceError (see above) loses nothing: resume
+# from chain.h5 after the fix (looser tolerance or a better table) instead of
+# rerunning from scratch.
+backend = emcee.backends.HDFBackend("chain.h5")
+backend.reset(n_walkers, n_dim)
+sampler = emcee.EnsembleSampler(n_walkers, n_dim, log_prob, backend=backend)
 sampler.run_mcmc(start, 5000, progress=True)
 
 # burn-in/thinning below are illustrative -- tune both from
@@ -100,11 +120,28 @@ A Gaussian prior (on `p0` or `q0`, say) must be truncated by the hard bounds:
 Walkers started in a small ball around a best fit can still land outside near an edge,
 which is what step 4's `check_points` catches.
 
-For a joint fit across both bands, sum their log-likelihoods in `log_likelihood` the same
-way [Fitting](fitting.md) does: `log_likelihood_NR(theta) + log_likelihood_ER(theta)`, each
-from its own `fit_pdf.Ppq_normalized_densities_NR`/`_ER` call. A mixture model (one
-dataset, per-event fractional band membership) needs more than this — that's specific to
-your own analysis.
+A mixture model (one dataset, per-event fractional NR/ER band membership — e.g. Cf-252's
+anti-coincidence spectrum, mostly NR with a small ER leakage fraction) sums each band's
+*normalized density*, weighted by that fraction, inside the one `np.log(...)`:
+
+```python
+def log_likelihood_mixture(theta):
+    p = unpack(theta)
+    # p["efrac"]: this dataset's ER fraction -- an analysis-only parameter,
+    # not a Ppq_* keyword; Ppq_normalized_densities_NR/ER ignore it (adr/0006).
+    nr = fit_pdf.Ppq_normalized_densities_NR(p)
+    er = fit_pdf.Ppq_normalized_densities_ER(p)
+    mixed = (1 - p["efrac"]) * nr + p["efrac"] * er
+    return np.sum(np.log(mixed))
+```
+
+For a joint fit across both bands (independent NR/ER datasets, each with its own
+`fit_pdf` — e.g. Cf-252's mixture above plus a separate Ba-133 ER calibration), sum each
+dataset's own log-likelihood instead, the same way [Fitting](fitting.md) does:
+`log_likelihood_cf(theta) + log_likelihood_ba(theta)`, each built the same way
+`log_likelihood`/`log_likelihood_mixture` above are. See
+[`nrFanoII_paper2022/MCMC_demo/model.py`](https://github.com/villano-lab/nrFanoII_paper2022/tree/master/MCMC_demo)
+for a complete worked version of both.
 
 ## Running in parallel
 
@@ -230,3 +267,11 @@ node's cores for OpenMP, e.g. under Slurm:
 export OMP_NUM_THREADS=$SLURM_CPUS_PER_TASK
 srun --mpi=pmi2 python mcmc_parallel_mpi.py
 ```
+
+If `log_prob` on a worker rank raises `GLConvergenceError` (adr/0009 above) or anything
+else, `MPIPool` doesn't hang: `pool.wait()`'s own `try/except` prints that worker's
+traceback and calls `MPI.COMM_WORLD.Abort()`, which tears down every rank under `srun`/
+`mpirun` -- no extra launcher flag needed for the job to stop rather than hang. Rank 0
+itself never sees the exception (it stays in `emcee`'s result loop until the abort reaches
+it too), so the traceback is only in that one worker's stdout/stderr -- check every rank's
+log, not just rank 0's, after an MPI run dies.
