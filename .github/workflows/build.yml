@@ -189,6 +189,14 @@ jobs:
         # -cpp/-fpp/--cpp: enables the preprocessor, which
         # PpqFort_set_threads/get_threads's #ifdef _OPENMP guard
         # (adr/0005-openmp-is-the-thread-layer.md) needs to parse at all.
+        # ifx's own -coarray flag apparently defines _OPENMP on its own
+        # (observed in CI, not assumed -- the real omp_lib branch compiled
+        # in with no -qopenmp anywhere), so PpqFort_set_threads/get_threads'
+        # omp_get_max_threads/omp_set_num_threads calls need the real
+        # runtime actually linked in via -qopenmp too, not just the
+        # preprocessor macro satisfied; without it, fpm test's own
+        # executables (driver, profile_driver, profile_region) fail to
+        # link with "undefined reference to omp_get_max_threads".
         if test "$FC" = "flang" ; then \
           echo "FPM_FC=flang-new" >> "$GITHUB_ENV" ; \
           echo "FFLAGS=-cpp $FFLAGS" >> "$GITHUB_ENV" ; \
@@ -196,6 +204,7 @@ jobs:
           echo "FPM_FC=ifx" >> "$GITHUB_ENV" ; \
           echo "FFLAGS=-fpp $FFLAGS" >> "$GITHUB_ENV" ; \
           echo "FFLAGS=-coarray $FFLAGS" >> "$GITHUB_ENV" ; \
+          echo "FFLAGS=-qopenmp $FFLAGS" >> "$GITHUB_ENV" ; \
         elif test "$FC" = "lfortran" ; then \
           echo "FPM_FC=lfortran" >> "$GITHUB_ENV" ; \
           echo "FFLAGS=--cpp $FFLAGS" >> "$GITHUB_ENV" ; \
