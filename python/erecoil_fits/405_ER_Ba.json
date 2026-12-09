@@ -1,0 +1,31 @@
+{
+  "kind": "fit",
+  "family": "sum_of_exponentials_plus_const",
+  "formula": "density(Erecoil) = sum(a[i] * exp(-Erecoil / b[i]) for i in range(len(a))) + C",
+  "a": [
+    4.359465431167712e-07,
+    5.164748866195101
+  ],
+  "b": [
+    0.03408163095191067,
+    0.19361831307303617
+  ],
+  "C": 5.547846490966525e-10,
+  "sha256": "1db91199f3d264213d74b562ba04ff4817dd465e64e94ef9b034c831b4be88c8",
+  "detector": "405",
+  "calibration_source": "Ba-133",
+  "source": "ba_er_bump_gauss_refit.py (adr/0020 real 14-detector refit)",
+  "valid_min": 4.081483833333333,
+  "valid_max": 450.0,
+  "x0_off": 900.0,
+  "w0_off": 45.0,
+  "bump_amplitude": 2.764054253579836e-09,
+  "bump_onset": 109.09172470419125,
+  "bump_offset": 313.5790249524696,
+  "bump_edge_width": 45.9542911446898,
+  "bump_decay_1": 9.85841987494094,
+  "bump_decay_2": 67.95404458347689,
+  "bump_decay_mix": 2.0579231398966034e-10,
+  "band": "ER",
+  "chi2_dof": 1.1358906276642922
+}

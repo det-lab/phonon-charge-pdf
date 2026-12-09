@@ -3,7 +3,9 @@ Ppq_compiled is the one intended entrypoint for using this library in a fit or
 MCMC -- if you want normalized PDF values or a likelihood, start here:
 
     from Ppq_fort import Ppq_compiled
+    from erecoil_fit import CF252_BIEXPONENTIAL_NR, CF252_BIEXPONENTIAL_ER
     likelihood = Ppq_compiled(ep_range, eq_range, ep_data, eq_data,
+                 PErecoil_fit_NR=CF252_BIEXPONENTIAL_NR, PErecoil_fit_ER=CF252_BIEXPONENTIAL_ER,
                  norm_epsrel=1e-4, norm_epsabs=1e-10)
     normalized = likelihood.Ppq_normalized_densities_NR(k=k, Z=Z, F0=F0, eps=eps, V=V,
                                              p0=p0, p10=p10, q0=q0, q10=q10)
@@ -82,7 +84,8 @@ _CLI_DIR = os.path.join(_PYTHON_DIR, "cli")
 
 sys.path.insert(0, _INTERNAL_DIR)
 from _Ppq_fort_bindings import (make_Ppq_densities_ER, make_Ppq_densities_NR,
-                                 Ppq_region_ER, Ppq_region_NR, version as _fort_version)
+                                 Ppq_region_ER, Ppq_region_NR, version as _fort_version,
+                                 _load_erecoil_fit)
 
 
 class Ppq_compiled:
@@ -109,7 +112,39 @@ class Ppq_compiled:
         Precomputed normalization table for that band (built by
         python/cli/normgrid.py for exactly this region), or a name registered in
         python/cli/table_registry.json.  If given, Ppq_integral_NR/Ppq_integral_ER
-        interpolate it instead of running the quadrature.
+        interpolate it instead of running the quadrature.  Each table records which
+        PErecoil spectrum it was built with (normgrid's `perecoil`); construction
+        raises ValueError if that doesn't match this band's own PErecoil_fit_NR/ER
+        (or its absence), rather than silently normalizing a fitted-spectrum
+        density with a closed-form integral or vice versa
+        (adr/0002-normalization-tables-record-perecoil.md).
+    PErecoil_fit_NR, PErecoil_fit_ER : erecoil_fit.PErecoilFit
+        Required, no default: the true-recoil-energy spectrum for that
+        band, same as every other physics parameter here (e.g. k/Z are
+        still required for an ER-only fit) -- pass
+        erecoil_fit.CF252_BIEXPONENTIAL_NR/_ER explicitly for the
+        library's own closed form, not by leaving this out
+        (adr/0011-recoil-spectrum-always-explicit.md: "nobody chooses the
+        closed form; it's what you get by saying nothing" was the bug this
+        closes). For real calibration data, a sum of exponentials plus a
+        constant fit to it with erecoil_fit.fit_sum_of_exponentials --
+        never a table (erecoil_table.py, which stays the right tool for
+        simulation and for checking a fit against the real data it
+        summarizes, just not for this): adr/0012-perecoil-handles-
+        register-a-fit-not-a-table.md found that even a noise-free table
+        makes the quadrature's region integral untrustworthy in part of
+        the parameter space, which this family is immune to by
+        construction (globally smooth, no local structure at any scale,
+        the same property the closed form has -- CF252_BIEXPONENTIAL_NR/ER
+        are ordinary instances of it, registering one costs nothing extra).
+        If the fit's own metadata says a band, it must match this
+        keyword's band. Registered once, at construction, into a handle
+        this instance stores and passes explicitly on every call after
+        that (adr/0003-per-instance-perecoil-tables.md) -- not ambient
+        state, so a second Ppq_compiled or _Ppq_fort_bindings.Ppq_densities,
+        with or without the same PErecoil_fit_NR/ER, coexists fine in the
+        same process, including evaluated alternately (a joint Cf + Ba
+        fit, say).
     prior_bounds : dict or None
         The MCMC prior's hard bounds, {param: (lo, hi)} for k (NR), V, p0,
         p10, q0, q10 (Z/eps may be given as their fixed values), flat --
@@ -127,6 +162,7 @@ class Ppq_compiled:
     """
 
     def __init__(self, ep_range, eq_range, ep_data, eq_data, *,
+                 PErecoil_fit_NR, PErecoil_fit_ER,
                  norm_epsrel=None, norm_epsabs=None,
                  Ppq_table_NR=None, Ppq_table_ER=None, prior_bounds=None,
                  n_workers=None):
@@ -147,6 +183,10 @@ class Ppq_compiled:
         self.n_workers = n_workers
         self.Ppq_table_NR = self._load_table(Ppq_table_NR, "NR")
         self.Ppq_table_ER = self._load_table(Ppq_table_ER, "ER")
+        self.PErecoil_fit_NR, self.nr_table_handle = _load_erecoil_fit(PErecoil_fit_NR, "NR")
+        self.PErecoil_fit_ER, self.er_table_handle = _load_erecoil_fit(PErecoil_fit_ER, "ER")
+        self._check_perecoil("NR", self.Ppq_table_NR, self.PErecoil_fit_NR)
+        self._check_perecoil("ER", self.Ppq_table_ER, self.PErecoil_fit_ER)
         if prior_bounds is not None:
             if not self._tables():
                 raise ValueError("prior_bounds is checked against the tables; no table was given")
@@ -155,6 +195,36 @@ class Ppq_compiled:
 
     def _tables(self):
         return [t for t in (self.Ppq_table_NR, self.Ppq_table_ER) if t is not None]
+
+    @staticmethod
+    def _check_perecoil(band, norm_table, perecoil_fit):
+        """Raise ValueError unless norm_table's recorded `perecoil`
+        (adr/0002-normalization-tables-record-perecoil.md,
+        adr/0012-perecoil-handles-register-a-fit-not-a-table.md) matches
+        the PErecoil_fit_NR/ER this instance was actually given --
+        otherwise the normalization integral and the density it divides
+        would use different Erecoil spectra, with no error. Only `sha256`
+        is compared for a "fit" kind (not detector/source), so a fit
+        rebuilt with identical final coefficients still matches, and one
+        with genuinely different coefficients correctly doesn't. No-op if
+        norm_table is None (no table for this band -> the quadrature
+        path, which always uses whatever PErecoil_fit_NR/ER this instance
+        was given)."""
+        if norm_table is None:
+            return
+        given = ({"kind": "closed_form"} if perecoil_fit is None
+                 else perecoil_fit.perecoil_identity())
+        recorded = norm_table.perecoil
+        matches = (given["kind"] == recorded["kind"]
+                   and (given["kind"] != "fit" or given["sha256"] == recorded["sha256"]))
+        if not matches:
+            raise ValueError(
+                f"Ppq_table_{band}'s normalization was built with perecoil={recorded!r}, but this "
+                f"Ppq_compiled was given PErecoil_fit_{band}'s perecoil={given!r} -- they must "
+                "match, or the normalization integral and the density it divides would use "
+                "different Erecoil spectra, silently (adr/0002-normalization-tables-record-"
+                "perecoil.md). Pass the matching PErecoil_fit_NR/ER, or a normalization table "
+                "built for this one.")
 
     @staticmethod
     def _band_view(d, band):
@@ -236,7 +306,8 @@ class Ppq_compiled:
             return self.Ppq_table_NR(k=k, Z=Z, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10)
         return Ppq_region_NR(self.ep_min, self.ep_max, self.eq_min, self.eq_max,
                             **self._quadrature_tolerances(),
-                            k=k, Z=Z, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10)
+                            k=k, Z=Z, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10,
+                            table_handle=self.nr_table_handle)
 
     def _Ppq_densities_NR(self, *, k, Z, F0, eps, V, p0, p10, q0, q10):
         """The full-plane density (see goodness_of_fit.make_Ppq_densities_NR) at the bound
@@ -245,7 +316,8 @@ class Ppq_compiled:
         fit/MCMC always divides by Ppq_integral_NR(...), never uses this
         alone."""
         pdf_func = make_Ppq_densities_NR(k=k, Z=Z, F0=F0, eps=eps, V=V, p0=p0, p10=p10,
-                                               q0=q0, q10=q10, n_workers=self.n_workers)
+                                               q0=q0, q10=q10, table_handle=self.nr_table_handle,
+                                               n_workers=self.n_workers)
         return pdf_func(self.ep_data, self.eq_data)
 
     def Ppq_normalized_densities_NR(self, *, k, Z, F0, eps, V, p0, p10, q0, q10):
@@ -261,7 +333,8 @@ class Ppq_compiled:
             return self.Ppq_table_ER(F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10)
         return Ppq_region_ER(self.ep_min, self.ep_max, self.eq_min, self.eq_max,
                             **self._quadrature_tolerances(),
-                            F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10)
+                            F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10,
+                            table_handle=self.er_table_handle)
 
     def _Ppq_densities_ER(self, *, F0, eps, V, p0, p10, q0, q10):
         """The full-plane density (see goodness_of_fit.make_Ppq_densities_ER) at the bound
@@ -270,7 +343,8 @@ class Ppq_compiled:
         fit/MCMC always divides by Ppq_integral_ER(...), never uses this
         alone."""
         pdf_func = make_Ppq_densities_ER(F0=F0, eps=eps, V=V, p0=p0, p10=p10,
-                                               q0=q0, q10=q10, n_workers=self.n_workers)
+                                               q0=q0, q10=q10, table_handle=self.er_table_handle,
+                                               n_workers=self.n_workers)
         return pdf_func(self.ep_data, self.eq_data)
 
     def Ppq_normalized_densities_ER(self, *, F0, eps, V, p0, p10, q0, q10):
