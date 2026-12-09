@@ -169,7 +169,6 @@ pickling them. Anything the function carries goes along every time. So:
 
 ```python
 # mcmc_parallel.py
-import os
 from multiprocessing import Pool
 
 import numpy as np
@@ -184,9 +183,10 @@ from phonon_charge_pdf.erecoil_fit import CF252_BIEXPONENTIAL_NR, CF252_BIEXPONE
 _fit_pdf = None                     # this process's own copy, set by init_worker
 
 
-def init_worker(ep_data, eq_data):
+def init_worker(ep_data, eq_data, threads_per_proc):
     """Runs once in each worker process, when the pool starts it."""
     global _fit_pdf
+    pdf.set_threads(threads_per_proc)  # adr/0005: OpenMP, not Python threads, per worker
     _fit_pdf = pdf.Ppq_compiled(ep_range, eq_range, ep_data, eq_data,
                                 PErecoil_fit_NR=CF252_BIEXPONENTIAL_NR, PErecoil_fit_ER=CF252_BIEXPONENTIAL_ER,
                                 Ppq_table_NR="NR_ep2.5-350_eq0.75-200",
@@ -209,27 +209,24 @@ if __name__ == "__main__":
     ep_data, eq_data = ...          # your events, cut to the region (keV)
     n_procs, threads_per_proc = 8, 4            # n_procs x threads_per_proc = your cores
 
-    # Each worker inherits this when the pool starts it, so set it first.
-    os.environ["OMP_NUM_THREADS"] = str(threads_per_proc)
-
-    init_worker(ep_data, eq_data)               # this process's copy, for setup checks
+    init_worker(ep_data, eq_data, threads_per_proc)   # this process's copy, for setup checks
     n_walkers, n_dim = 2 * n_procs, len(PARAM_NAMES)
     start = theta0 + 1e-4 * np.random.default_rng(0).standard_normal((n_walkers, n_dim))
     _fit_pdf.check_points({name: start[:, i] for i, name in enumerate(PARAM_NAMES)})
 
     # initargs is sent once per worker, at startup -- not per evaluation.
-    with Pool(n_procs, initializer=init_worker, initargs=(ep_data, eq_data)) as pool:
+    with Pool(n_procs, initializer=init_worker, initargs=(ep_data, eq_data, threads_per_proc)) as pool:
         sampler = emcee.EnsembleSampler(n_walkers, n_dim, log_prob, pool=pool)
         sampler.run_mcmc(start, 5000, progress=True)
 ```
 
-The library parallelizes each evaluation over the events itself (OpenMP,
-`OMP_NUM_THREADS`), so a process pool combines two kinds of parallelism. Keep
-`processes × OMP_NUM_THREADS` equal to the number of cores, and keep `n_workers=1`:
-Python threads on top of OpenMP only add overhead, and by default each one starts a full
-set of OpenMP threads of its own. OpenMP and walker-parallel processes are about equally
-efficient, but the number of steps a chain needs barely depends on the walker count, so
-**fewer walkers with more threads each finishes sooner**. Use enough walkers to sample
+The library parallelizes each evaluation over the events itself (OpenMP), so a process
+pool combines two kinds of parallelism. Keep `processes × threads_per_proc` equal to the
+number of cores, and keep `n_workers=1`: Python threads on top of OpenMP only add
+overhead, and by default each one starts a full set of OpenMP threads of its own. OpenMP
+and walker-parallel processes are about equally efficient, but the number of steps a
+chain needs barely depends on the walker count, so **fewer walkers with more threads
+each finishes sooner**. Use enough walkers to sample
 the posterior well (a few per parameter), not as many as you have cores.
 
 ### Across nodes: MPI
@@ -241,12 +238,17 @@ definitions as above, but every rank runs the whole script, so every rank builds
 `fit_pdf` *before* the pool exists:
 
 ```python
+import os
 import sys
 from schwimmbad import MPIPool
 
 if __name__ == "__main__":
     ep_data, eq_data = ...          # every rank reads the events
-    init_worker(ep_data, eq_data)   # every rank: its own fit_pdf, once
+    # Slurm already set OMP_NUM_THREADS below, but init_worker's own
+    # set_threads() call is what actually takes effect (adr/0005) --
+    # reading it back here keeps one call site, not a second convention.
+    threads_per_proc = int(os.environ["OMP_NUM_THREADS"])
+    init_worker(ep_data, eq_data, threads_per_proc)   # every rank: its own fit_pdf, once
 
     with MPIPool() as pool:
         if not pool.is_master():    # every rank but 0: evaluate log_prob until told to stop

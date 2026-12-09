@@ -186,8 +186,12 @@ jobs:
     - name: Setup Compilers
       run: |
         set -x
+        # -cpp/-fpp/--cpp: enables the preprocessor, which
+        # PpqFort_set_threads/get_threads's #ifdef _OPENMP guard
+        # (adr/0005-openmp-is-the-thread-layer.md) needs to parse at all.
         if test "$FC" = "flang" ; then \
           echo "FPM_FC=flang-new" >> "$GITHUB_ENV" ; \
+          echo "FFLAGS=-cpp $FFLAGS" >> "$GITHUB_ENV" ; \
         elif test "$FC" = "ifx" ; then \
           echo "FPM_FC=ifx" >> "$GITHUB_ENV" ; \
           echo "FFLAGS=-fpp $FFLAGS" >> "$GITHUB_ENV" ; \
@@ -198,6 +202,7 @@ jobs:
         else \
           echo "FPM_FC=gfortran-${COMPILER_VERSION}" >> "$GITHUB_ENV" ; \
           echo "FFLAGS=-ffree-line-length-0 $FFLAGS" >> "$GITHUB_ENV" ; \
+          echo "FFLAGS=-cpp $FFLAGS" >> "$GITHUB_ENV" ; \
         fi
         if test -n "${{ matrix.error_stop_code }}" ; then \
           echo "ERROR_STOP_CODE=${{ matrix.error_stop_code }}" >> "$GITHUB_ENV" ; \
@@ -316,7 +321,33 @@ jobs:
       if: ${{ !contains(matrix.container, 'phhargrove') && matrix.compiler != 'ifx' }}
       run: |
         set -x
-        fpm install --prefix=. ${FPM_FLAGS} --flag "$FFLAGS"
+        # adr/0007: RUNPATH $ORIGIN (ELF only -- macOS's Mach-O equivalent,
+        # @loader_path, is a separate item per the ADR itself), so
+        # libphonon_charge_pdf.so finds libassert.so/libjulienne.so next to
+        # itself without LD_LIBRARY_PATH. $ORIGIN must reach the linker
+        # literally, not expanded by the shell as a variable -- but how
+        # much escaping that needs is compiler-specific, empirically:
+        # gfortran's --link-flag only needs one backslash (\$ORIGIN), but
+        # flang's (and ifx's, assumed to match -- both clang-driver-based)
+        # own handling of --link-flag passes it through one more shell
+        # substitution, needing a second backslash to survive that (a bare
+        # $ORIGIN, or a single-escaped \$ORIGIN, both reach ld as garbage
+        # for flang -- confirmed via readelf, not assumed).
+        if [ "${{ contains(matrix.os, 'macos') }}" = "true" ] ; then
+          fpm install --prefix=. ${FPM_FLAGS} --flag "$FFLAGS"
+        elif [ "${{ matrix.compiler }}" = "gfortran" ] ; then
+          fpm install --prefix=. ${FPM_FLAGS} --flag "$FFLAGS" \
+            --link-flag "-Wl,-rpath,\$ORIGIN -Wl,--enable-new-dtags"
+        else
+          fpm install --prefix=. ${FPM_FLAGS} --flag "$FFLAGS" \
+            --link-flag "-Wl,-rpath,\\\$ORIGIN -Wl,--enable-new-dtags"
+        fi
+
+    - name: Validate RUNPATH $ORIGIN (adr/0007)
+      if: ${{ !contains(matrix.container, 'phhargrove') && matrix.compiler != 'ifx' }}
+      run: |
+        set -x
+        "$pythonLocation/bin/python" test/python/test_rpath_origin.py
 
     - name: Validate Ppq_py.py against the compiled library
       if: ${{ !contains(matrix.container, 'phhargrove') && matrix.compiler != 'ifx' }}

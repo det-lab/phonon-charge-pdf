@@ -17,10 +17,10 @@ Current records:
 | `0002-normalization-tables-record-perecoil.md` | Accepted | normalization tables embed the PErecoil spectrum (closed form, or a fit's own family/coefficients) they were built with, checked against `Ppq_compiled`'s `PErecoil_fit_NR`/`ER` at construction |
 | `0003-per-instance-perecoil-tables.md` | Accepted | PErecoil per instance, stateless handle argument, not process-global (joint Cf + Ba fits) |
 | `0004-reject-data-outside-region.md` | Accepted | `Ppq_compiled` rejects events outside its region, naming the count, side and extreme value |
-| `0005-openmp-is-the-thread-layer.md` | Proposed | `n_workers` defaults to 1; `set_threads()` for OpenMP |
+| `0005-openmp-is-the-thread-layer.md` | Accepted | `n_workers` defaults to 1; `set_threads()`/`get_threads()` for OpenMP |
 | `0006-one-flat-parameter-dict.md` | Accepted | one flat parameter dict (`_band_view`) alongside the existing per-band keywords for every density/integral method; mixture/joint docs |
-| `0007-runpath-origin.md` | Proposed | the shared library finds `libassert`/`libjulienne` itself |
-| `0008-no-per-call-data-shipping.md` | Proposed | workers build their own `Ppq_compiled`; it refuses to be pickled and warns on unguarded scripts |
+| `0007-runpath-origin.md` | Accepted | the shared library finds `libassert`/`libjulienne` itself |
+| `0008-no-per-call-data-shipping.md` | Accepted | workers build their own `Ppq_compiled`; it refuses to be pickled and warns on unguarded scripts |
 | `0009-convergence-errors-in-likelihoods.md` | Accepted | likelihoods let `GLConvergenceError` propagate, never `-inf`; its message carries the full parameter set; `MPIPool` aborts the whole job on a worker's uncaught exception |
 | `0010-region-integral-precision-vs-dataset-size.md` | Proposed | a converged region integral's precision floor isn't checked against dataset size; the per-event term has no analog at all |
 | `0011-recoil-spectrum-always-explicit.md` | Proposed | the recoil spectrum is a required argument, the same object for `generate_events` and `Ppq_compiled`; no silent Cf-252 default |
