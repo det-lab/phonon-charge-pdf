@@ -1,5 +1,5 @@
 program profile_region
-  use iso_c_binding, only : c_double
+  use iso_c_binding, only : c_double, c_int
   use Ppq_fort_m, only : Ppq_region_NR, Ppq_region_ER
   implicit none
 
@@ -18,6 +18,7 @@ program profile_region
   real(c_double), parameter :: ep_min = 2.0d0, ep_max = 200.0d0
   real(c_double), parameter :: eq_min = 4.0d0, eq_max = 100.0d0
   real(c_double), parameter :: epsrel = 1.0d-4, epsabs = 1.0d-10
+  integer(c_int), parameter :: table_handle = 0  ! closed-form, see Ppq_vector_NR's comment
 
   integer, parameter :: n_iter = 20
   real(c_double) :: resN, resG, dummy
@@ -28,7 +29,7 @@ program profile_region
   call system_clock(t_start, t_rate)
   do iter = 1, n_iter
     resN = Ppq_region_NR(ep_min, ep_max, eq_min, eq_max, epsrel, epsabs, &
-                                 k, Z, F0, eps, V, p0, p10, q0, q10)
+                                 k, Z, F0, eps, V, p0, p10, q0, q10, table_handle)
   end do
   call system_clock(t_end)
   t_total = real(t_end - t_start, c_double) / real(t_rate, c_double)
@@ -40,7 +41,7 @@ program profile_region
   call system_clock(t_start, t_rate)
   do iter = 1, n_iter
     resG = Ppq_region_ER(ep_min, ep_max, eq_min, eq_max, epsrel, epsabs, &
-                                 F0, eps, V, p0, p10, q0, q10)
+                                 F0, eps, V, p0, p10, q0, q10, table_handle)
   end do
   call system_clock(t_end)
   t_total = real(t_end - t_start, c_double) / real(t_rate, c_double)

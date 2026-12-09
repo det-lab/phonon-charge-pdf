@@ -100,9 +100,61 @@ report a ~zero integral without ever subdividing toward the peak — a silent wr
 not an error. `make_ridge_breakpoints_NR`/`ER` locates the ridge from the band physics (the yield
 model and Neganov-Luke amplification) and its local width (phonon and charge resolution
 added in quadrature), so `expected_counts_from_pdf` can force quadrature to subdivide there.
-There's no "skip this" option for these PDFs — passing `inner_points_func=None` is not
-supported by `expected_counts_from_pdf`, only by `debug_bin` below, specifically so you can
-see the failure mode it exists to prevent.
+There's no "skip this" option for quadrature itself — passing `inner_points_func=None` with
+no `region_integral_func` either is not supported by `expected_counts_from_pdf`, only by
+`debug_bin` below, specifically so you can see the failure mode it exists to prevent. (The
+other way to skip it is `region_integral_func`, next, which doesn't need breakpoints because
+it isn't quadrature over an opaque callable in the first place.)
+
+## A faster alternative: `Ppq_region_NR`/`Ppq_region_ER`
+
+`expected_counts_from_pdf`'s default path treats `pdf_func` as an opaque callable and
+integrates it with nested adaptive quadrature — general, but it pays one Python/ctypes round
+trip per quadrature node and rediscovers the band ridge from scratch for every bin (that's
+what `inner_points_func` is for). `Ppq_region_NR`/`Ppq_region_ER` are a dedicated Fortran
+region integral for exactly this PDF family instead: one call per bin, already ridge-aware,
+converging by doubling Gauss-Legendre order. Pass `region_integral_func=` (from
+`make_region_integral_NR`/`ER`) instead of `inner_points_func=` to use it:
+
+```python
+region_integral = pdf.goodness_of_fit.make_region_integral_NR(
+    epsrel=1e-4, epsabs=1e-10, **FIT,
+)
+
+expected = pdf.goodness_of_fit.expected_counts_from_pdf(
+    None, result.bins, n_events=len(Ep_obs),
+    region_integral_func=region_integral, n_workers=8,
+)
+```
+
+`pdf_func`/`inner_points_func` are ignored (and may be `None`) on this path. This matters
+most once `PErecoil` is a fitted spectrum rather than the closed form
+(`erecoil_fit.PErecoilFit`, registered via `Ppq_densities`/`Ppq_compiled`'s own
+`PErecoil_fit_NR`/`_ER` -- see `adr/0012-perecoil-handles-register-a-fit-not-a-table.md` for
+why a fit, not a table, backs this): a dedicated Fortran region integral
+(`Ppq_region_NR`/`ER`, already ridge-aware) is faster than treating `pdf_func` as an opaque
+callable regardless of representation, with no per-bin ridge rediscovery needed.
+
+If `pdf_func` came from a `Ppq_densities` built against a fit, pass that same instance as
+`density=` to `make_region_integral_NR`/`ER` too (`density=pq_densities`) rather than passing
+its `table_handle` by hand: the fit is an explicit argument now, not ambient state shared
+automatically between the two calls (`adr/0003-per-instance-perecoil-tables.md`), and
+`density=` pulls it from the one `Ppq_densities` already in the picture instead of giving you
+a second, independent place for it to drift out of sync -- passing a bare `table_handle=` that
+doesn't match `density`'s own raises instead of silently picking one. Leaving both out means
+the expected counts get computed against the closed form while the simulated/observed events
+are being compared against the fit -- a real mismatch, not a cosmetic one.
+
+A handful of bins can still fail the order-256 doubling check at a tight `epsrel`/`epsabs`
+(a genuinely hard parameter region, not expected from PErecoil representation any more --
+`erecoil_fit.PErecoilFit` is globally smooth, see `adr/0012`) — `Ppq_region_NR`/`ER`
+raise `GLConvergenceError` rather than return an unverified number in that case.
+`make_region_integral_NR`/`ER` retry automatically (`max_epsrel`/`max_epsabs`, both
+defaulted to 100x `epsrel`/`epsabs` — the worst tolerance you'll accept, not a retry count),
+loosening the tolerance only for the specific bin that needs it, with a
+`warnings.warn` every time, rather than giving up precision everywhere to accommodate the
+worst bin: ask for the tight tolerance you actually want (e.g. `1e-4`/`1e-10`, matching
+`Ppq_compiled`'s own default) and let it relax only where it has to.
 
 ## Diagnosing a specific bin
 

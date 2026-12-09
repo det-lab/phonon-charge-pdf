@@ -16,6 +16,7 @@ program profile_driver
 
   integer, parameter :: npts = 100
   integer(c_int), parameter :: n = int(npts, c_int)
+  integer(c_int), parameter :: table_handle = 0  ! closed-form, see Ppq_vector_NR's comment
   integer, parameter :: n_iter = 5
 
   real(c_double) :: Ep_arr(npts), Eq_arr(npts)
@@ -33,7 +34,7 @@ program profile_driver
   ! --- Ppq_NR timing ---
   call system_clock(t_start, t_rate)
   do iter = 1, n_iter
-    call Ppq_vector_NR(Ep_arr, Eq_arr, n, k, Z, F0, eps, V, p0, p10, q0, q10, resN)
+    call Ppq_vector_NR(Ep_arr, Eq_arr, n, k, Z, F0, eps, V, p0, p10, q0, q10, table_handle, resN)
   end do
   call system_clock(t_end)
   dummy    = sum(resN)
@@ -46,7 +47,7 @@ program profile_driver
   ! --- Ppq_ER timing ---
   call system_clock(t_start, t_rate)
   do iter = 1, n_iter
-    call Ppq_vector_ER(Ep_arr, Eq_arr, n, F0, eps, V, p0, p10, q0, q10, resG)
+    call Ppq_vector_ER(Ep_arr, Eq_arr, n, F0, eps, V, p0, p10, q0, q10, table_handle, resG)
   end do
   call system_clock(t_end)
   dummy    = sum(resG)

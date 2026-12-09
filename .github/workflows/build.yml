@@ -5,6 +5,19 @@ name: Build
 
 on: [push, pull_request]
 
+# A push to a branch with an open PR fires both push and pull_request --
+# otherwise two full, identical compiler-matrix runs per push. head_ref is
+# only set for pull_request events (the PR's source branch, as a bare
+# name); it falls back to ref_name (also a bare name, e.g.
+# "feature/erecoil-table-pdf") for push events -- NOT ref, which carries
+# a "refs/heads/" prefix push events have and pull_request events don't,
+# so the two would never actually match. cancel-in-progress means a newer
+# push supersedes an older run of the same branch instead of letting both
+# finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
 defaults:
   run:
     shell: bash
@@ -44,13 +57,21 @@ jobs:
             version: 21
 
           # https://hub.docker.com/r/snowstep/llvm/tags
+          #
+          # -fPIC: unlike every other Linux row here, this flang build does
+          # not default to position-independent code -- without it, linking
+          # libphonon_charge_pdf.so fails with "relocation R_X86_64_PC32
+          # against symbol `fit_registry` can not be used when making a
+          # shared object".
           - os: ubuntu-24.04
             compiler: flang
             version: latest
+            extra_flags: -fPIC
             container: snowstep/llvm:noble
           - os: ubuntu-22.04
             compiler: flang
             version: latest
+            extra_flags: -fPIC
             container: snowstep/llvm:jammy
 
           # https://hub.docker.com/r/phhargrove/llvm-flang/tags

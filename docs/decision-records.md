@@ -9,8 +9,46 @@ are recorded in `adr/` at the repo root, not under `docs/`. That's deliberate: `
 sits outside mkdocs' `docs_dir`, so it's never part of this rendered site. These records
 are for whoever is reading the source later, not for a user of the library.
 
-`adr/0001-batched-fortran-quadrature.md` is the first one, covering why `Ppq_compiled`
-uses a batched Fortran quadrature instead of calling `scipy.integrate.quad` per point.
+Current records:
+
+| record | status | subject |
+|---|---|---|
+| `0001-batched-fortran-quadrature.md` | Accepted | batched Fortran quadrature instead of per-point `scipy.integrate.quad` |
+| `0002-normalization-tables-record-perecoil.md` | Accepted | normalization tables embed the PErecoil spectrum (closed form, or a fit's own family/coefficients) they were built with, checked against `Ppq_compiled`'s `PErecoil_fit_NR`/`ER` at construction |
+| `0003-per-instance-perecoil-tables.md` | Accepted | PErecoil per instance, stateless handle argument, not process-global (joint Cf + Ba fits) |
+| `0004-reject-data-outside-region.md` | Proposed | `Ppq_compiled` rejects events outside its region |
+| `0005-openmp-is-the-thread-layer.md` | Proposed | `n_workers` defaults to 1; `set_threads()` for OpenMP |
+| `0006-one-flat-parameter-dict.md` | Proposed | one flat parameter dict through every method; mixture/joint docs |
+| `0007-runpath-origin.md` | Proposed | the shared library finds `libassert`/`libjulienne` itself |
+| `0008-no-per-call-data-shipping.md` | Proposed | workers build their own `Ppq_compiled`; it refuses to be pickled and warns on unguarded scripts |
+| `0009-convergence-errors-in-likelihoods.md` | Proposed | likelihoods let `GLConvergenceError` propagate, never `-inf` |
+| `0010-region-integral-precision-vs-dataset-size.md` | Proposed | a converged region integral's precision floor isn't checked against dataset size; the per-event term has no analog at all |
+| `0011-recoil-spectrum-always-explicit.md` | Proposed | the recoil spectrum is a required argument, the same object for `generate_events` and `Ppq_compiled`; no silent Cf-252 default |
+| `0012-perecoil-handles-register-a-fit-not-a-table.md` | Accepted | a PErecoil handle registers a smooth, curated fit (sum of exponentials + constant), not an arbitrary table -- a table was found to reintroduce the precision floor 0010 measured |
+| `0013-kde-table-with-bandwidth-margin-for-non-monotonic-spectra.md` | Superseded by `0019`, `0020` | proposed a KDE-table handle kind for recoil spectra (Ba-133's ER contamination bump) the curated fit family structurally cannot represent -- `0019`/`0020`'s composable bump/Gaussian-line terms represent that exact case without a table; its separate error-reporting proposal for `Ppq_NR`/`ER` remains open, not yet its own record |
+| `0016-perecoil-valid-region-and-turnon-family.md` | Accepted | `PErecoilFit` gains `valid_min`/`valid_max`, enforced on evaluation (Python `OutOfBoxError`, a quiet NaN for a transient Fortran probe, `error stop` for a genuinely accepted bad mode); a new curated turn-on family for Cf NR's near-threshold rise |
+| `0017-uncatchable-for-structural-not-retry-fixable-failures.md` | Accepted | a failure meaning the analysis's own configuration doesn't cover what's needed should be uncatchable, not a Python exception -- reclassifies `OutOfBoxError`/`PriorNotCoveredError` under the same principle as `0016`'s `check_valid_region`, via a new `normgrid.fatal()`; a broader downstream raise/catch-site audit remains tracked in [issue #60](https://github.com/det-lab/phonon-charge-pdf/issues/60) |
+| `0018-composable-perecoil-terms-and-delta-line.md` | Accepted | a mandatory turn-off folded into the constant floor itself, no separate `const` term; one optional exact-collapse delta line (`e_line`/`w_line`) per fit; one generic `PErecoil_fit_register` replacing the plain/turnon pair; a dedicated 2D region pass for the delta, measured (not assumed) necessary |
+| `0019-bump-term-for-perecoil.md` | Accepted | an erf-windowed two-exponential "bump" term for Cf-252 ER's own recoil spectrum, ported from ad hoc notebook code -- one more optional composable piece on `PErecoilFit`; `locate_modes`'s existing mode-finding needed no change, measured (not assumed) to already find the bump's own added peak correctly |
+| `0020-gaussian-line-term-for-perecoil.md` | Accepted | a Gaussian-in-Erecoil line term for Ba-133 ER's own 4 line-carrying detectors, ported from ad hoc notebook code -- one more optional composable piece on `PErecoilFit`, distinct from `e_line`/`w_line`'s exact-collapse delta; `locate_modes` re-verified (not assumed to generalize from `0019`) against this narrower peak shape |
+| `0021-perecoil-fit-registry-and-loader.md` | Accepted | a named, self-describing `PErecoilFit` registry (`python/erecoil_fits/`) plus `load_fit`/`PErecoilFit.from_identity`/`PErecoilTable.from_fit` -- one name resolves to one real fit object, usable unchanged for both the integration path and sampling, with no recompilation either way |
+
+0002–0009 came out of building `MCMC_demo/` (a Cf fit + MCMC on Expanse) on 2026-11-09.
+`0014`/`0015` are deliberately absent: both numbers were claimed independently by a
+different branch (`adr/0014-rebuild-commands-keep-perecoil-fit`) that forked from the
+same base commit; this project's own two were renumbered to `0016`/`0017` to clear the
+collision rather than contest it, since the other branch already had an open issue
+referencing its `0014`.
+Wherever a record mentions `MCMC_demo/`, it means
+[`nrFanoII_paper2022/MCMC_demo/`](https://github.com/villano-lab/nrFanoII_paper2022/tree/master/MCMC_demo),
+the analysis repository that uses this library; it isn't part of this repository.
+0010 came out of validating `Ppq_densities`/`generate_events` against a real tabulated
+`PErecoil` on `feature/erecoil-table-pdf`; 0011 and 0012 came out of following up on
+0010's own measurement, independently -- 0011 on making every spectrum choice explicit,
+0012 on what representation is actually safe to register with the compiled quadrature.
+0013 came out of finding a real recoil spectrum (Ba-133's ER band) that 0012's own
+curated fit family cannot represent at all, and revisiting 0012's own table-vs-fit
+measurement with that case in mind.
 
 ## Writing one
 

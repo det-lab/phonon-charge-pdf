@@ -21,7 +21,8 @@ inside a table and checked on every call.
 - **Interpolant.** Tensor-product Chebyshev series through Chebyshev–Lobatto nodes, built
   and evaluated with `numpy.polynomial.chebyshev` (`chebfit`/`chebval`; exact at the nodes,
   ~40 µs per lookup natively — about 0.1% of a 20,000-event likelihood evaluation). It
-  **never extrapolates** — a query outside the table's box raises `OutOfBoxError`, so keep
+  **never extrapolates** — a query outside the table's box kills the process with
+  `OutOfBoxError` (adr/0017: uncatchable, not a Python exception), so keep
   the MCMC prior inside the box (see [Fits and MCMC with the tables](#fits-and-mcmc-with-the-tables)
   below; default box: `k` 0.13–0.22, `F0` 1e-5–1 (ER: 0.1–0.35, bracketing the effective
   low-field electron-recoil Fano factor of ~0.2–0.3), `V` 2.7–3.3, `p0` 0.0128–0.1156 and
@@ -100,20 +101,29 @@ between axes, which is why the held-out check is the gate.
 `table_building/test/test_build_table.sh` runs the whole chain locally against a mock `sbatch` and
 an analytic stand-in for the integrals.
 
-`run` is resumable and crash-tolerant: Fortran `error stop` (e.g. the quadrature not
-certifying `epsrel=1e-7`) kills the process, so a supervisor records that point as `nan`
-and restarts past it; re-run failures with a looser tolerance via
+`run` is resumable and crash-tolerant: a point whose quadrature can't certify
+`epsrel=1e-7` raises `GLConvergenceError`, uncaught by design -- same net effect as the
+Fortran `error stop` it replaced: this kills the process, so a supervisor records that
+point as `nan` and restarts past it; re-run failures with a looser tolerance via
 `run --retry-failed --epsrel 1e-6`. `merge` refuses to build a table with missing points.
 The HDF5 file records the `ep_range`/`eq_range`, fixed parameters, library version and git
-commit it was built with — rebuild if any of those change. (`h5py` is in `environment.yaml`.) Then hand
-the tables to `Ppq_compiled`; nothing else in the fit changes:
+commit it was built with — rebuild if any of those change — plus, per grid point, the achieved
+Gauss-Legendre doubling residual (`error_estimate`, from `Ppq_region_NR_with_error`/`ER_with_error`):
+a numerical-convergence diagnostic, not a statistical uncertainty on the PErecoil model, recorded for
+inspection only (by design it should be far smaller than `epsrel_used`, the tolerance that was
+requested — nothing currently acts on it; see
+[adr/0010](https://github.com/det-lab/phonon-charge-pdf/blob/main/adr/0010-region-integral-precision-vs-dataset-size.md)).
+(`h5py` is in `environment.yaml`.) Then hand the tables to `Ppq_compiled`; nothing else in the fit changes:
 
 ```python
+from phonon_charge_pdf.erecoil_fit import CF252_BIEXPONENTIAL_NR, CF252_BIEXPONENTIAL_ER
+
 # define the data region: must match what the tables were built for exactly
 ep_range = (2.5, 350.0)
 eq_range = (0.75, 200.0)
 
 fit_pdf = pdf.Ppq_compiled(ep_range, eq_range, ep_data, eq_data,
+                      PErecoil_fit_NR=CF252_BIEXPONENTIAL_NR, PErecoil_fit_ER=CF252_BIEXPONENTIAL_ER,
                       Ppq_table_NR="norm_NR.h5", Ppq_table_ER="norm_ER.h5")
 # fit_pdf.Ppq_integral_NR(...) / fit_pdf.Ppq_integral_ER(...) now interpolate instead of integrating
 ```
@@ -134,6 +144,71 @@ getting a table listed there (`normtables.py register`) means a PR against this 
 (`--url-base` works for any other host, but the registry entry itself still has to land in
 this repo). There's no self-service way to register a table without that — if you're not
 on this project, your own table stays a local (or self-hosted) file path, not a name.
+
+## Tables built with a PErecoil fit
+
+By default `normgrid.py` evaluates the region integral with the closed-form
+PErecoil spectrum, same as always. If a band instead uses a fitted real
+recoil spectrum (`erecoil_fit.py` -- a sum of exponentials plus a constant,
+fit to real calibration data; **not** a raw table, `erecoil_table.py`: a
+table was found to make the region integral untrustworthy in part of the
+parameter space, see `adr/0012-perecoil-handles-register-a-fit-not-a-
+table.md`), the normalization table built for it has to use the *same*
+spectrum, or `Ppq_compiled` divides a density computed from one spectrum by
+an integral computed from the other -- wrong, silently
+(`adr/0002-normalization-tables-record-perecoil.md`). Pass
+`--perecoil-fit-json` (a small JSON file: `a`, `b`, `C`, `erecoil_max`,
+optional `family`/`detector`/`calibration_source`/`source`/`valid_min`/
+`valid_max`; `x_on`/`w_on` are also required when `family` is
+`turnon_times_sum_of_exponentials_plus_const` -- see
+`normgrid._perecoil_from_fit_json`'s own docstring and
+`adr/0016-perecoil-valid-region-and-turnon-family.md` for `valid_min`/
+`valid_max`/the turn-on family. Four more pieces compose orthogonally on
+top of either family, each independent and optional: `x0_off`/`w0_off` (a
+turn-off gating `C` alone), `e_line`/`w_line` (a single monoenergetic
+delta line), the seven `bump_...` fields (an erf-windowed
+two-exponential "bump"), and the three `gauss_...` fields (a Gaussian
+line) -- see `adr/0018-composable-perecoil-terms-and-delta-line.md`,
+`adr/0019-bump-term-for-perecoil.md`, and
+`adr/0020-gaussian-line-term-for-perecoil.md`) to both
+`make-spec` and `make-random-spec`:
+
+```bash
+python python/cli/normgrid.py make-spec --band NR --ep-range 2.5 350 --eq-range 0.75 200 --epsrel 1e-7 \
+    --perecoil-fit-json X17_NR_Cf_fit.json --out spec_NR.json
+python python/cli/normgrid.py make-random-spec --band NR --n 200 --ep-range 2.5 350 --eq-range 0.75 200 --epsrel 1e-7 \
+    --perecoil-fit-json X17_NR_Cf_fit.json --out held_NR.json
+```
+
+The spec (and the merged HDF5 table) embed that fit's own `(family, a, b,
+C)` directly, not just a path to a file -- a worker needs nothing
+file-based at all (it runs on whatever Slurm/OSG node picked up the chunk),
+and the published table alone records what spectrum it assumed,
+indefinitely. Then pass the *same* `PErecoilFit` to `Ppq_compiled`'s
+`PErecoil_fit_NR`/`PErecoil_fit_ER` alongside `Ppq_table_NR`/`Ppq_table_ER`
+-- construction raises `ValueError`, naming both, if they don't match.
+
+This also bumped `normgrid.TABLE_FORMAT_VERSION` (2 -> 3): a table built
+before this records no `perecoil` at all, and `NormInterpolator.from_hdf5`
+now refuses anything older than the current version outright, with **no
+migration path** -- rebuild it from scratch (`make-spec`/`run`/`merge`)
+instead. A table rebuilt with the normal closed-form flow (no
+`--perecoil-fit-json`) gets `perecoil={"kind": "closed_form"}` automatically,
+with nothing extra to do. This includes the two tables already published to
+Zenodo and listed in `table_registry.json`: they need a full rebuild and
+re-publish, with the registry's `sha256` updated to match, before they're
+usable from this version onward.
+
+`--perecoil-fit-json` is for a brand-new fit's own raw, not-yet-normalized
+coefficients. For one of this project's own already-fitted, already-
+normalized detectors (`python/erecoil_fits/<detector>_<band>_<short
+source tag>.json`, e.g. the 28 real Cf-252/Ba-133 ER refits from
+`adr/0019`/`adr/0020`), call `erecoil_fit.load_fit("432_ER_Ba")` instead --
+one name resolves to a real `PErecoilFit`, usable unchanged for
+`--perecoil-fit-json`'s same integration path (`.fortran_params`) or, via
+`erecoil_table.PErecoilTable.from_fit(fit)`, for sampling
+(`event_generator.py`'s `p_erecoil_NR`/`p_erecoil_ER`) -- see
+`adr/0021-perecoil-fit-registry-and-loader.md`.
 
 ## Fits and MCMC with the tables
 
