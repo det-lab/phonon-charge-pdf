@@ -51,3 +51,60 @@ The resolution/yield functions this is built on -- `Y`, `Nbar_NR`, `Nbar_ER`, `s
 `PErecoil_NR`, `PErecoil_ER` -- are also public, for analyzers who want one of them directly rather
 than through `generate_events`; see the
 [API reference](api/index.md#phonon_charge_pdf.Y) for the full list.
+
+## Worked example: a Ba-133 calibration line
+
+Before fitting real detector data against a new or changed model, it's worth validating the
+whole pipeline against simulated data with a known answer. Two simulations are useful for
+that, together: data that looks like a real Ba-133 calibration run (a peak at the 10.37 keV
+line, [adr/0022](decision-records.md), over a flat background of random coincidences), and
+a broader simulation spanning the full NR+ER bands, closer to what real physics data looks
+like.
+
+```python
+import phonon_charge_pdf as pdf
+from phonon_charge_pdf import params
+from phonon_charge_pdf.erecoil_fit import PErecoilFit, CF252_BIEXPONENTIAL_NR, CF252_BIEXPONENTIAL_ER
+
+p = params.load_params("python/params/example_ba133_calib_line.toml")  # see "Parameter files"
+
+# A delta function at the 10.37 keV calibration line plus a flat, low
+# background (random coincidences) -- what a real Ba-133 calibration run
+# looks like close up. a/b: a single, deliberately negligible exponential
+# term (1e-30 amplitude) instead of the empty arrays the pure flat-plus-
+# line case would otherwise need -- PErecoilFit.sample() assumes at least
+# one exponential term exists. C!=0 requires a turn-off (x0_off/w0_off,
+# adr/0018); x0_off=2*erecoil_max, w0_off=0.1*erecoil_max keeps nearly all
+# the generated events within [0, erecoil_max] (the same convention this
+# module's own fit_* functions use for their own turn-offs).
+calibration_ER = PErecoilFit(
+    a=[1e-30], b=[10.0], C=1.0e-3,
+    erecoil_max=20.0, valid_min=0.0, valid_max=20.0,
+    x0_off=40.0, w0_off=2.0,
+    e_line=10.37, w_line=0.2,
+    calibration_source="Ba-133 (simulated)",
+    source="docs worked example -- not a real detector fit",
+)
+
+calib_events = pdf.generate_events(
+    target_size=5_000, fraction_ER=1.0, seed=8,
+    PErecoil_NR=CF252_BIEXPONENTIAL_NR, PErecoil_ER=calibration_ER,
+    **p,
+)
+
+# The broader sanity check: both bands, across the full ROI, same parameters.
+full_band_events = pdf.generate_events(
+    target_size=20_000, fraction_ER=0.6, seed=9,
+    PErecoil_NR=CF252_BIEXPONENTIAL_NR, PErecoil_ER=CF252_BIEXPONENTIAL_ER,
+    **p,
+)
+```
+
+Both get fit the same way — in the full 2D `(Ep, Eq)` plane, with the existing
+`Ppq_compiled` machinery — not by collapsing to separate 1D `Ep`/`Eq` marginal histograms
+fit against some other, `N`/`Erecoil`-based resolution function: a 1D fit's own best-fit
+`sigp`/`sigq` wouldn't exactly match the 2D fit's, since the full model's resolution is
+evaluated point by point inside the `N`/`Erecoil` integral (see
+[The resolution model](resolution-model.md)), not the single effective value a 1D marginal
+fit would recover. See [Fitting](fitting.md#worked-example-fitting-the-ba-133-calibration-line-simulation)
+for both of these simulations fit end to end.

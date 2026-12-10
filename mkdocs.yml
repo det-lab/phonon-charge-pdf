@@ -31,6 +31,7 @@ nav:
   - Two ways to use this: two-ways.md
   - Generating simulated events: python-events.md
   - The resolution model: resolution-model.md
+  - Parameter files: parameter-files.md
   - Fitting: fitting.md
   - Using MCMC to get errors: mcmc.md
   - Testing goodness of fit: goodness-of-fit.md
