@@ -16,6 +16,33 @@ needs the raw PDF says why in a comment at its import.  Run all scripts from
 the repository root; see the main README for expected timings and for how to
 build `lib/libphonon_charge_pdf.so` first.
 
+## How to run these (not pytest)
+
+Every script in this directory is a standalone program, not a pytest test
+suite: there is no `def test_*` anywhere here
+(`grep -rl '^def test_' test/python/` returns nothing), and each one
+reports its own PASS/FAIL lines and exits nonzero on failure. Run a script
+the way its own docstring says --
+usually `python test/python/<name>.py` from the repository root, sometimes
+with `LD_LIBRARY_PATH=lib` or another prerequisite first (the compiled
+library, `pip install -e ".[test]"`, `h5py`, ...) -- never
+`pytest test/python/<name>.py` or `pytest test/python/`.
+
+**Running one of these under pytest doesn't fail loudly -- it looks like
+success while telling you nothing.** pytest imports the file to look for
+tests; since the whole script body executes at import time (that's how
+these report PASS/FAIL), pytest pays the script's *full* runtime as a
+side effect -- a multi-minute multi-restart fit really runs, a build of the
+Fortran library's bindings really happens -- and then, finding zero
+`def test_*` functions, reports `no tests ran` with exit code 0. Nothing
+in that output distinguishes "the script's own checks passed" from "the
+script's own checks failed" from "the script's own checks never got
+reached because an import blew up" -- the real PASS/FAIL lines, if the
+script prints its own progress rather than staying silent until the end,
+scroll by as ordinary collection noise, not as a result pytest reports on.
+CI (`.github/workflows/build.yml`) invokes these scripts the same direct
+way, e.g. `python test/python/test_PpqFort.py`.
+
 ## Test scripts
 
 | Script | What it checks |
@@ -26,6 +53,17 @@ build `lib/libphonon_charge_pdf.so` first.
 | `test_chisquare_ppqn.py` | Self-consistency: events sampled *from* the Fortran `Ppq_NR` follow `Ppq_NR`. |
 | `test_chisquare_simulator_nr.py` | Physics: events from the independent NR simulator follow the Fortran `Ppq_NR`. |
 | `test_chisquare_simulator_er.py` | Physics: events from the independent ER simulator follow the Fortran `Ppq_ER`. |
+| `test_chisquare_simulator_nr_table.py` | Table-aware sibling of `test_chisquare_simulator_nr.py`: events sampled from a real tabulated `PErecoilTable` follow the Fortran `Ppq_NR`, when the compiled side's fit is built to track that same table closely -- also, incidentally, checks the fit tracks the table well enough for the two sides to agree. |
+| `test_erecoil_fit.py` | `python/erecoil_fit.py`'s fit families (`fit_sum_of_exponentials`, `fit_turnon_times_sum_of_exponentials`, `fit_turnoff_const_plus_delta`, `fit_sum_of_exponentials_plus_bump`) and `PErecoilFit`/`check_fit_against_events`/`load_fit`: pure Python/numpy/scipy, no Fortran needed. Regression-guards the positivity bug a plain bin-centers-only `curve_fit` check can miss. |
+| `test_erecoil_table.py` | `python/erecoil_table.py`'s `PErecoilTable`: built from an HDF5 fixture table, reproduces the closed-form `PErecoil_NR` it was sampled from; a query past the table's range kills the process (`normgrid.fatal`, adr/0017), never extrapolates. Needs `h5py`. No Fortran needed. |
+| `test_erecoil_table_integration.py` | `PErecoilTable` wired into `Ppq_py.py`'s integration path (`pq_given_Erecoil_NR/ER`, `integrate_inspect`'s `erecoil_bounds`): a table covering the needed range reproduces the closed-form result; a too-narrow table kills the process rather than silently truncating. Needs `h5py`. No Fortran needed. |
+| `test_erecoil_table_fortran.py` | The fitted `PErecoil`'s Fortran port: `PErecoil_fit_register` -> `eval_fit`, via the handle-based registry (adr/0003, adr/0012), plus `Ppq_compiled`'s construction-time band-metadata check. |
+| `test_generate_events_perecoil_required.py` | adr/0011: `generate_events()`'s `PErecoil_NR`/`PErecoil_ER` are required, no default -- omitting either raises `TypeError`, and `None` for a band `fraction_ER` says is actually used raises `TypeError` naming it; the returned DataFrame's `.attrs` carries each band's `perecoil_identity()` (`None` for a band not used). Pure Python, no Fortran needed. |
+| `test_integrate_inspect_multimodal.py` | Regression: `integrate_inspect` merges overlapping padded peak ranges for multimodal integrands instead of double-counting or dropping one -- each case sums unit-normalized Gaussians, so the exact answer is the peak count. |
+| `test_Ppq_compiled.py` | `Ppq_compiled`'s own core behavior: rejecting data outside the region (adr/0004) and accepting a flat params dict alongside per-band keywords (adr/0006). Needs the compiled Fortran library. |
+| `test_rpath_origin.py` | adr/0007: the installed `libphonon_charge_pdf.so` has `RUNPATH $ORIGIN` and loads with no `LD_LIBRARY_PATH` set, on Linux (macOS's `@loader_path` equivalent is a separate, deferred item -- this just confirms the library still loads there). Must run after the library is installed to `lib/`. |
+| `test_adr0005_openmp_threads.py` | adr/0005: `n_workers` defaults to 1 (not `os.cpu_count()`) in `Ppq_compiled`/`Ppq_densities`/`make_Ppq_densities_NR`/`ER`, and `phonon_charge_pdf.set_threads`/`get_threads` wrap the compiled `PpqFort_set_threads`/`get_threads` symbols. Needs the compiled Fortran library. |
+| `test_adr0008_no_data_shipping.py` | adr/0008: `Ppq_compiled`/`Ppq_densities` refuse to pickle; a `Ppq_compiled`'s cost ordering/thread pool are computed once at construction and reused; constructing one from an unguarded multiprocessing script's top level warns. Needs the compiled Fortran library. |
 | `test_region_integral.py` | The region-normalization integral (`Ppq_region_NR`/`Ppq_region_ER`) against nested `scipy.integrate.quad`, timing, the non-convergence safety net, and the fast error-out on invalid parameters (p10 < p0 etc.). |
 | `test_normgrid.py` | The precomputed-table pipeline (`python/cli/normgrid.py`): interpolant exactness, no-extrapolation, crash-tolerant worker, HDF5 round trip. No Fortran needed. |
 | `test_normplan.py` | The node-count planner (`python/cli/normplan.py`): study layout, the coefficient-tail criterion on functions of known smoothness, the study → analyze path with analytic stand-in evaluators, and that a rough axis stops the plan.  `table_building/test/test_build_table.sh` runs `table_building/slurm/build_table.sh` end to end against a mock `sbatch` (needs h5py). |
