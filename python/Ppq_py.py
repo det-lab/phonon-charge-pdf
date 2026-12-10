@@ -16,7 +16,8 @@ for that.
 
 Public functions:
 * Y, Nbar_NR, Nbar_ER, sigp, sigq -- the ionization-yield, mean pair-count, and
-  phonon/ionization resolution models.
+  phonon/ionization resolution models. CALIB_LINE_KEV is the reference energy
+  (the Ba-133 calibration line, 10.37 keV) sigp/sigq's p10/q10 are defined at.
 * PErecoil_NR, PErecoil_ER -- the true-recoil-energy spectra (NR, ER).
 * Ppq_inspect_NR, Ppq_inspect_ER -- the full Ppq_NR/Ppq_ER value at (Ep, Eq),
   found by scanning for peak(s) in Erecoil and integrating each with
@@ -62,7 +63,7 @@ from scipy.optimize import curve_fit
 _CLI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cli")
 
 __all__ = [
-    "Y", "Nbar_NR", "Nbar_ER", "sigp", "sigq", "PErecoil_NR", "PErecoil_ER",
+    "Y", "Nbar_NR", "Nbar_ER", "sigp", "sigq", "CALIB_LINE_KEV", "PErecoil_NR", "PErecoil_ER",
     "Ppq_inspect_NR", "Ppq_inspect_ER",
 ]
 
@@ -100,6 +101,13 @@ def Nbar_ER(Erecoil,
     return Erecoil/eps
 
 
+# Reference energy (keV) sigp/sigq's resolution formula is anchored to --
+# p10/q10 are literally "sigma at this line": the Ba-133 calibration
+# line's true energy, not the round "10" the name abbreviates (adr/0022).
+# Must stay in sync with calib_line_keV in src/Ppq_fort_s.f90.
+CALIB_LINE_KEV = 10.37
+
+
 def sigp(Ep,
          *,
          eps,
@@ -109,7 +117,7 @@ def sigp(Ep,
     e2pre = (p10**2 - p0**2)
     # The "1+" here matters: Ppq v1 omitted it (e2e = (Ep/(10*(V/eps/1000)))**2),
     # which changes the result -- don't drop it when touching this line.
-    e2e = (Ep/(10*(1+(V/eps/1000))))**2
+    e2e = (Ep/(CALIB_LINE_KEV*(1+(V/eps/1000))))**2
     return np.sqrt(p0**2+e2pre*e2e)
 
 
@@ -118,7 +126,7 @@ def sigq(Eq,
          q0, q10):
     """Ionization-energy resolution at measured charge energy Eq (keV)."""
     e2pre = (q10**2 - q0**2)
-    e2e = (Eq/10)**2
+    e2e = (Eq/CALIB_LINE_KEV)**2
     return np.sqrt(q0**2+e2pre*e2e)
 
 
@@ -235,9 +243,9 @@ def pq_N_integral(Erecoil, Ep, Eq, Nbar_val, F_val, *, eps, V, p0, p10, q0, q10)
     sigma_N    = np.sqrt(Nbar_val * F_val)
     norm_const = 1.0 / (2.0 * np.pi) ** 1.5
     sp0 = p0 ** 2
-    sp1 = (p10 ** 2 - p0 ** 2) / (10.0 * (1.0 + V / (eps * 1.0e3))) ** 2
+    sp1 = (p10 ** 2 - p0 ** 2) / (CALIB_LINE_KEV * (1.0 + V / (eps * 1.0e3))) ** 2
     sq0 = q0 ** 2
-    sq1 = (q10 ** 2 - q0 ** 2) / 100.0
+    sq1 = (q10 ** 2 - q0 ** 2) / CALIB_LINE_KEV ** 2
     EP_mean      = Erecoil + (V * 1.0e-3) * Nbar_val
     EQ_mean      = eps * Nbar_val
     sigp_mean_sq = sp0 + sp1 * EP_mean ** 2

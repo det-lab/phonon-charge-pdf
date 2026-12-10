@@ -15,6 +15,11 @@ submodule(Ppq_fort_m) Ppq_fort_s
       [1.0d0, 4.0d0, 2.0d0, 4.0d0, 2.0d0, 4.0d0, 2.0d0, 4.0d0, 2.0d0, 4.0d0, 2.0d0, &
        4.0d0, 2.0d0, 4.0d0, 2.0d0, 4.0d0, 2.0d0, 4.0d0, 2.0d0, 4.0d0, 1.0d0]
 
+  ! Reference energy (keV) sigp/sigq's resolution formula is anchored to --
+  ! p10/q10 are literally "sigma at this line": the Ba-133 calibration
+  ! line's true energy, not the round "10" the name abbreviates (adr/0022).
+  real(c_double), parameter :: calib_line_keV = 10.37d0
+
   ! Cap on the number of Erecoil sample points in any one integration piece.
   ! Protects against point-count blow-up when a window's step comes from
   ! a mode much narrower than the window it ends up in (e.g. after
@@ -265,7 +270,7 @@ contains
       real(c_double) :: e2pre, e2e
 
       e2pre = (p10**2 - p0**2)
-      e2e = (Ep / (10.0d0 * (1.0d0 + (V / eps / 1000.0d0))))**2
+      e2e = (Ep / (calib_line_keV * (1.0d0 + (V / eps / 1000.0d0))))**2
       res = sqrt(p0**2 + e2pre * e2e)
   end procedure sigp
 
@@ -273,7 +278,7 @@ contains
       real(c_double) :: e2pre, e2e
 
       e2pre = (q10**2 - q0**2)
-      e2e = (Eq / 10.0d0)**2
+      e2e = (Eq / calib_line_keV)**2
       res = sqrt(q0**2 + e2pre * e2e)
   end procedure sigq
 
@@ -659,9 +664,9 @@ contains
       sigma_N    = sqrt(Nbar_val * F_val)
       norm_const = 1.0d0 / ((2.0d0 * pi)**1.5d0)
       sp0 = pars%p0**2
-      sp1 = (pars%p10**2 - pars%p0**2) / (10.0d0 * (1.0d0 + pars%V / (pars%eps * 1.0d3)))**2
+      sp1 = (pars%p10**2 - pars%p0**2) / (calib_line_keV * (1.0d0 + pars%V / (pars%eps * 1.0d3)))**2
       sq0 = pars%q0**2
-      sq1 = (pars%q10**2 - pars%q0**2) / 100.0d0
+      sq1 = (pars%q10**2 - pars%q0**2) / calib_line_keV**2
 
       EP_mean      = Erecoil + (pars%V * 1.0d-3) * Nbar_val
       EQ_mean      = pars%eps * Nbar_val
