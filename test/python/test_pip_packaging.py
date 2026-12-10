@@ -57,20 +57,19 @@ PARAMS = dict(
     k=0.18, Z=32.0, F0=0.122, eps=3.0e-3, V=3.0,
     p0=0.06421907, p10=0.48998486, q0=0.23718488, q10=0.27093151,
 )
-SPECTRUM = dict(mix_frac=0.53693208, scale_fast=6.41515782, scale_slow=23.71789286)
-
 try:
     # Not top-level exported (see above), but still importable directly --
     # confirms the underlying generator still works with no Fortran library.
     from phonon_charge_pdf.event_generator import generate_events_NR  # noqa: E402
-    Ep, Eq, Erecoil, N = generate_events_NR(50, seed=1, **PARAMS, **SPECTRUM)
+    Ep, Eq, Erecoil, N = generate_events_NR(50, seed=1, **PARAMS,
+                                            p_erecoil=erecoil_fit.CF252_BIEXPONENTIAL_NR)
     check("generate_events_NR (imported directly) runs with no Fortran library",
           Ep.shape == Eq.shape == Erecoil.shape == N.shape == (50,))
 except Exception as e:
     check("generate_events_NR (imported directly) runs with no Fortran library", False, repr(e))
 
 try:
-    result = bd.Ppq_inspect_NR(10.0, 5.0, **PARAMS, erecoil_step=0.1)
+    result = bd.Ppq_inspect_NR(10.0, 5.0, **PARAMS, erecoil_step=0.1, PErecoil=bd.PErecoil_NR)
     check("Ppq_inspect_NR runs with no Fortran library",
           result["value"] > 0 and len(result["peaks"]) >= 1,
           (result["value"], len(result["peaks"])))

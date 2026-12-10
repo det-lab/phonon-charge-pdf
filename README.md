@@ -18,14 +18,14 @@ pip install phonon-charge-pdf
 
 ```python
 import phonon_charge_pdf as pdf
+from phonon_charge_pdf.erecoil_fit import CF252_BIEXPONENTIAL_NR, CF252_BIEXPONENTIAL_ER
 
 events = pdf.generate_events(
     target_size=1000, fraction_ER=0.6, seed=1,
     ep_range=(2.5, 350.0), eq_range=(0.75, 200.0),
     k=0.18, Z=32.0, F0_NR=0.122, F0_ER=0.2, eps=3.0e-3, V=3.0,
     p0=0.06421907, p10=0.48998486, q0=0.23718488, q10=0.27093151,
-    mix_frac_NR=0.53693208, scale_fast_NR=6.41515782, scale_slow_NR=23.71789286,
-    mix_frac_ER=0.573211975, scale_fast_ER=0.169520023, scale_slow_ER=279.552394,
+    PErecoil_NR=CF252_BIEXPONENTIAL_NR, PErecoil_ER=CF252_BIEXPONENTIAL_ER,
 )
 Ep, Eq = events["EP"].to_numpy(), events["EQ"].to_numpy()
 ```

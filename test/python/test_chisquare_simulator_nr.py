@@ -49,6 +49,7 @@ sys.path.insert(0, str(REPO_ROOT / "python"))
 sys.path.insert(0, str(REPO_ROOT / "python" / "internal"))
 
 from event_generator import generate_events
+from erecoil_fit import CF252_BIEXPONENTIAL_NR
 # Unnormalized is fine: this test only compares the PDF's *shape* against
 # simulated events (chi-square binning), not absolute probability.  For a
 # fit or MCMC, use Ppq_compiled (python/Ppq_fort.py) instead.
@@ -70,12 +71,6 @@ PARAMS = dict(
     q10 = 0.27093151,
 )
 
-SPECTRUM_PARAMS = dict(
-    mix_frac   = 0.53693208,
-    scale_fast = 6.41515782,
-    scale_slow = 23.71789286,
-)
-
 EP_RANGE = (3.0,   250.0)   # keV — phonon channel
 EQ_RANGE = (0.5,   100.0)   # keV — charge channel (see module docstring)
 
@@ -95,20 +90,17 @@ N_WORKERS = os.cpu_count()
 # the observable region), so this uses the top-level generate_events
 # instead: fraction_ER=0.0 is deterministically pure-NR (Var(Binomial(n, p))
 # is exactly zero at p=0 -- see that function's docstring), and it already
-# crops to ep_range/eq_range. F0_ER/mix_frac_ER/scale_fast_ER/
-# scale_slow_ER are still required (generate_events() always needs both
-# bands' parameters) but never actually used here, since zero ER events
-# are ever generated.
+# crops to ep_range/eq_range. F0_ER is still required (generate_events()
+# always needs both bands' Fano factor) but never actually used here, since
+# zero ER events are ever generated; PErecoil_ER=None is explicitly allowed
+# for exactly that case (adr/0011).
 def sampler_NR(n, seed=None):
     events = generate_events(
         n, fraction_ER=0.0, seed=seed, ep_range=EP_RANGE, eq_range=EQ_RANGE,
         k=PARAMS["k"], Z=PARAMS["Z"], F0_NR=PARAMS["F0"], F0_ER=0.2,
         eps=PARAMS["eps"], V=PARAMS["V"], p0=PARAMS["p0"], p10=PARAMS["p10"],
         q0=PARAMS["q0"], q10=PARAMS["q10"],
-        mix_frac_NR=SPECTRUM_PARAMS["mix_frac"],
-        scale_fast_NR=SPECTRUM_PARAMS["scale_fast"],
-        scale_slow_NR=SPECTRUM_PARAMS["scale_slow"],
-        mix_frac_ER=0.573211975, scale_fast_ER=0.169520023, scale_slow_ER=279.552394,
+        PErecoil_NR=CF252_BIEXPONENTIAL_NR, PErecoil_ER=None,
     )
     return events["EP"].to_numpy(), events["EQ"].to_numpy()
 

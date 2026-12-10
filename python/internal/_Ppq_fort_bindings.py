@@ -610,9 +610,15 @@ class Ppq_densities:
     them (not cropped to this box): every real caller already has a
     definite box in mind (a fit region, a debug bin, etc.).
 
-    PErecoil_fit_NR, PErecoil_fit_ER : None (default -- closed-form
-    biexponential) or an erecoil_fit.PErecoilFit. Registered once here,
-    at construction (PErecoil_fit_register, via _load_erecoil_fit), and
+    PErecoil_fit_NR, PErecoil_fit_ER : erecoil_fit.PErecoilFit
+    Required, no default (adr/0011-recoil-spectrum-always-explicit.md),
+    same as Ppq_compiled's identically-named parameter -- pass
+    erecoil_fit.CF252_BIEXPONENTIAL_NR/_ER explicitly for the closed form,
+    not by leaving this out. Required for both bands even if you only
+    ever call density_NR or only density_ER on a given instance (this
+    class has no fraction/mixing concept telling it ahead of time which
+    band(s) you'll actually use). Registered once here, at construction
+    (PErecoil_fit_register, via _load_erecoil_fit), and
     the resulting handle(s) stored (self.nr_table_handle/er_table_handle)
     and passed explicitly into every density_NR/density_ER call after
     that -- not ambient state, so two Ppq_densities (or Ppq_compiled)
@@ -627,7 +633,7 @@ class Ppq_densities:
     """
 
     def __init__(self, ep_range, eq_range, *,
-                 PErecoil_fit_NR=None, PErecoil_fit_ER=None, n_workers=1):
+                 PErecoil_fit_NR, PErecoil_fit_ER, n_workers=1):
         warn_if_built_inside_mp_worker("Ppq_densities")
         self.ep_min, self.ep_max = ep_range
         self.eq_min, self.eq_max = eq_range

@@ -33,7 +33,7 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "python", "cli"))
 from erecoil_fit import (fit_sum_of_exponentials, fit_turnon_times_sum_of_exponentials,
                          fit_turnoff_const_plus_delta, fit_sum_of_exponentials_plus_bump,
                          check_fit_against_events, PErecoilFit, load_fit, _density, _density_bump,
-                         _density_gauss_line)
+                         _density_gauss_line, CF252_BIEXPONENTIAL_NR, CF252_BIEXPONENTIAL_ER)
 from erecoil_table import PErecoilTable
 
 failures = []
@@ -496,6 +496,29 @@ samples_from_fit = table_from_fit.sample(2000, np.random.default_rng(0))
 check("PErecoilTable.from_fit's samples fall within the fit's own valid region",
      bool(np.all((samples_from_fit >= fit_registry.valid_min)
                 & (samples_from_fit <= fit_registry.valid_max))))
+
+# ---- PErecoilFit.sample() (adr/0011): delegates to PErecoilTable.from_fit,
+# so it should agree with calling that directly, for both a curated fit and
+# a closed-form one. ----
+for fit, label in [(fit_registry, "a curated fit"), (CF252_BIEXPONENTIAL_NR, "CF252_BIEXPONENTIAL_NR")]:
+    direct = fit.sample(2000, np.random.default_rng(1))
+    via_table = PErecoilTable.from_fit(fit).sample(2000, np.random.default_rng(1))
+    check(f"PErecoilFit.sample() ({label}) matches PErecoilTable.from_fit(fit).sample() "
+         "for the same rng state",
+         np.array_equal(direct, via_table))
+
+# ---- PErecoilTable.perecoil_identity() (adr/0011): round-trips through its
+# own sha256 the same way PErecoilFit's already does. ----
+table_a = PErecoilTable.from_fit(CF252_BIEXPONENTIAL_ER, n_grid=200)
+table_b = PErecoilTable.from_fit(CF252_BIEXPONENTIAL_ER, n_grid=200)
+identity_a = table_a.perecoil_identity()
+identity_b = table_b.perecoil_identity()
+check("PErecoilTable.perecoil_identity() kind is 'table'", identity_a["kind"] == "table")
+check("PErecoilTable.perecoil_identity(): two tables built from the same fit/grid hash identically",
+     identity_a["sha256"] == identity_b["sha256"])
+table_c = PErecoilTable.from_fit(CF252_BIEXPONENTIAL_ER, n_grid=201)
+check("PErecoilTable.perecoil_identity(): a different grid hashes differently",
+     identity_a["sha256"] != table_c.perecoil_identity()["sha256"])
 
 print()
 if failures:

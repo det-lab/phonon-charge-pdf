@@ -153,7 +153,14 @@ class Ppq_compiled:
         state, so a second Ppq_compiled or _Ppq_fort_bindings.Ppq_densities,
         with or without the same PErecoil_fit_NR/ER, coexists fine in the
         same process, including evaluated alternately (a joint Cf + Ba
-        fit, say).
+        fit, say). Named PErecoil_FIT_NR/ER, not the bare PErecoil_NR/ER
+        event_generator.generate_events() takes -- deliberately: that
+        asymmetry in the name itself signals the asymmetry in what's
+        accepted. generate_events() can sample from either a PErecoilFit
+        or an erecoil_table.PErecoilTable (sampling has no precision-floor
+        issue); this constructor never can, for the adr/0012 reason above.
+        A single bare name on both would wrongly imply they take the same
+        thing.
     prior_bounds : dict or None
         The MCMC prior's hard bounds, {param: (lo, hi)} for k (NR), V, p0,
         p10, q0, q10 (Z/eps may be given as their fixed values), flat --

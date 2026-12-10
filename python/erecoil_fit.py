@@ -151,6 +151,8 @@ __all__ = ["PErecoilFit", "fit_sum_of_exponentials", "fit_turnon_times_sum_of_ex
 _PYTHON_DIR = os.path.dirname(os.path.abspath(__file__))
 _CLI_DIR = os.path.join(_PYTHON_DIR, "cli")
 _ERECOIL_FITS_DIR = os.path.join(_PYTHON_DIR, "erecoil_fits")
+sys.path.insert(0, _PYTHON_DIR)
+import Ppq_py as ppq
 
 # One entry per supported family, written once and reused verbatim by
 # every fit of that family's own perecoil_identity() -- documentation
@@ -533,6 +535,21 @@ class PErecoilFit:
                           self.gauss_amplitude, self.gauss_mu, self.gauss_sigma)
         return np.where(Erecoil < 0.0, 0.0, raw)
 
+    def sample(self, n, rng):
+        """n draws of Erecoil from this fit's own normalized density
+        (adr/0011): delegates to erecoil_table.PErecoilTable.from_fit(self)
+        -- no separate sampling math, so a sampled draw always matches
+        what __call__/fortran_params already say this fit's density is.
+        Lets generate_events() take the exact same PErecoilFit object
+        Ppq_compiled registers (e.g. CF252_BIEXPONENTIAL_NR/ER below, or a
+        real per-detector fit from load_fit()), rather than a second,
+        independently-specified spectrum for "the same" detector/band.
+
+        rng : numpy.random.Generator
+        """
+        from erecoil_table import PErecoilTable
+        return PErecoilTable.from_fit(self).sample(n, rng)
+
     @property
     def fortran_params(self):
         """(a, b, C, x_on, w_on, x0_off, w0_off, e_line, w_line,
@@ -743,10 +760,11 @@ def load_fit(name_or_path):
 
 
 # The library's own closed-form biexponentials (src/Ppq_fort_s.f90's
-# PErecoil_NR_impl/ER_impl, Ppq_py.py's PErecoil_NR/ER), exported by name so
-# a caller can pass them explicitly instead of a band's PErecoil argument
-# silently defaulting to them (adr/0011-recoil-spectrum-always-explicit.md:
-# "nobody chooses the closed form; it's what you get by saying nothing").
+# PErecoil_NR_impl/ER_impl, Ppq_py.py's PErecoil_NR/ER -- the one canonical
+# copy of these numbers, per adr/0011), exported by name so a caller can
+# pass them explicitly instead of a band's PErecoil argument silently
+# defaulting to them (adr/0011-recoil-spectrum-always-explicit.md: "nobody
+# chooses the closed form; it's what you get by saying nothing").
 # Ordinary PErecoilFit instances -- registering one costs nothing extra
 # (eval_fit on these two terms computes exactly the hardcoded closed form,
 # to floating-point precision) and needs no sampling support. The one thing
@@ -756,14 +774,12 @@ def load_fit(name_or_path):
 # than {"kind": "fit", ...}, which would otherwise make normgrid's
 # provenance check (adr/0002) see a mismatch between two things that are
 # actually the same spectrum. erecoil_max=1e5 keV is many thousands of
-# decay lengths past PGd (ER's longest, 279.6 keV) -- the normalization
-# integral below it differs from the true [0, infinity) integral by a
-# wildly negligible amount.
-_PNa, _PNb, _PNd = 0.53693208, 6.41515782, 23.71789286
-_PGa, _PGb, _PGd = 0.573211975, 0.169520023, 279.552394
-CF252_BIEXPONENTIAL_NR = PErecoilFit([_PNa / _PNb, (1.0 - _PNa) / _PNd], [_PNb, _PNd], 0.0,
+# decay lengths past ppq._PGd (ER's longest, 279.6 keV) -- the
+# normalization integral below it differs from the true [0, infinity)
+# integral by a wildly negligible amount.
+CF252_BIEXPONENTIAL_NR = PErecoilFit([ppq._PNa / ppq._PNb, (1.0 - ppq._PNa) / ppq._PNd], [ppq._PNb, ppq._PNd], 0.0,
                                      erecoil_max=1e5, calibration_source="Cf-252", is_closed_form=True)
-CF252_BIEXPONENTIAL_ER = PErecoilFit([_PGa / _PGb, (1.0 - _PGa) / _PGd], [_PGb, _PGd], 0.0,
+CF252_BIEXPONENTIAL_ER = PErecoilFit([ppq._PGa / ppq._PGb, (1.0 - ppq._PGa) / ppq._PGd], [ppq._PGb, ppq._PGd], 0.0,
                                      erecoil_max=1e5, calibration_source="Cf-252", is_closed_form=True)
 
 
