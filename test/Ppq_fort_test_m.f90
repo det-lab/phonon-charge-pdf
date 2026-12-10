@@ -47,7 +47,8 @@ contains
 
   function check_Ppq_vector_NR() result(test_diagnosis)
     type(test_diagnosis_t) test_diagnosis
-    real(c_double), parameter :: expected_resNR(*) = [real(c_double) :: 2.0555519070930D-008, 2.2433719405230D-008, 1.8781056966950D-008]
+    ! Golden values re-derived after adr/0022 (calib_line_keV = 10.37, not 10)
+    real(c_double), parameter :: expected_resNR(*) = [real(c_double) :: 2.0245704303460D-008, 2.2201236325970D-008, 1.8406054661670D-008]
     real(c_double), parameter :: tolerance(*) = expected_resNR/100
     real(c_double) resNR(size(Eq_arr))
 
@@ -57,7 +58,8 @@ contains
 
   function check_Ppq_vector_ER() result(test_diagnosis)
     type(test_diagnosis_t) test_diagnosis
-    real(c_double), parameter :: expected_resER(*) = [real(c_double) :: 1.0929369661820D-020, 1.4684710987090D-020, 8.1375591868460D-021]
+    ! Golden values re-derived after adr/0022 (calib_line_keV = 10.37, not 10)
+    real(c_double), parameter :: expected_resER(*) = [real(c_double) :: 8.0431859117240D-022, 1.1046498306780D-021, 5.8588648449410D-022]
     real(c_double), parameter :: tolerance(*) = expected_resER/100
     real(c_double) resER(size(Eq_arr))
 
