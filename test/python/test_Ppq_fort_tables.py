@@ -171,6 +171,31 @@ _check_fatal("one walker outside the ER F0 range fails, naming it (adr/0017)", p
 msg = error_of(KeyError, lambda: Ppq_compiled(EP_RANGE, EQ_RANGE, [10.0], [5.0], Ppq_table_NR="no_such_table", **CF252_KW))
 check("a table that is neither a file nor registered: KeyError", msg is not None and "registered" in msg)
 
+# ---- WindowMismatchError (issue #59): a catchable ValueError (not
+# adr/0017's uncatchable kind -- rebuilding is a real fix), checked
+# in-process directly, no subprocess needed.
+BAD_RANGE = ((4.0, 40.0), (1.0, 30.0))
+
+msg = error_of(ng.WindowMismatchError,
+               lambda: Ppq_compiled(*BAD_RANGE, [10.0], [5.0], Ppq_table_NR=nr, **CF252_KW))
+check("a single mismatched table raises WindowMismatchError, naming it and a rebuild command",
+      msg is not None and "NR table" in msg
+      and "sbatch table_building/slurm/build_table.job NR 4 40 1 30" in msg)
+check("WindowMismatchError is also a ValueError (an existing except ValueError still catches it)",
+      error_of(ValueError, lambda: Ppq_compiled(*BAD_RANGE, [10.0], [5.0], Ppq_table_NR=nr, **CF252_KW)) is not None)
+
+msg2 = error_of(ng.WindowMismatchError,
+                lambda: Ppq_compiled(*BAD_RANGE, [10.0], [5.0], Ppq_table_NR=nr, Ppq_table_ER=er, **CF252_KW))
+check("both tables mismatched: one error listing both, not just the first", msg2 is not None
+      and "NR table" in msg2 and "ER table" in msg2
+      and msg2.count("sbatch table_building/slurm/build_table.job") == 2)
+
+msg3 = error_of(ng.WindowMismatchError,
+                lambda: Ppq_compiled(*BAD_RANGE, [10.0], [5.0], Ppq_table_NR=nr,
+                                     prior_bounds=dict(prior, V=(2.5, 4.0)), **CF252_KW))
+check("prior_bounds given too: the rebuild hint folds the prior's required box into BOX=",
+      msg3 is not None and "V=2.5:4" in msg3 and "sbatch table_building/slurm/build_table.job NR 4 40 1 30" in msg3)
+
 print()
 if failures:
     print(f"{len(failures)} FAILED: {failures}")
