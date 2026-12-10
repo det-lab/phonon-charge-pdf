@@ -10,6 +10,7 @@ Run from the repository root:  python test/python/test_normgrid.py
 """
 
 import itertools
+import json
 import os
 import subprocess
 import sys
@@ -285,6 +286,71 @@ with tempfile.TemporaryDirectory() as d:
         check("from_hdf5 refuses a pre-adr/0002 table (below TABLE_FORMAT_VERSION)",
               raises(ValueError, lambda: ng.NormInterpolator.from_hdf5(old_h5)))
         check("no migrate_table escape hatch exists", not hasattr(ng, "migrate_table"))
+
+        # ---- adr/0014: rebuild_command carries PERECOIL_FIT_JSON= for a fit-based
+        # table, so the printed command rebuilds with the same spectrum instead of
+        # silently falling back to the closed form (which Ppq_compiled._check_perecoil,
+        # adr/0002, would then reject). Raw (pre-normalization) Cf-252 NR coefficients,
+        # same numbers erecoil_fit.CF252_BIEXPONENTIAL_NR is built from.
+        fit_json_path = os.path.join(d, "fitA.json")
+        fit_json_contents = {"a": [0.53693208 / 6.41515782, (1.0 - 0.53693208) / 23.71789286],
+                             "b": [6.41515782, 23.71789286], "C": 0.0, "erecoil_max": 1e5,
+                             "detector": "test-det", "calibration_source": "Cf-252",
+                             "source": "adr/0014 test fixture", "band": "NR"}
+        with open(fit_json_path, "w") as f:
+            json.dump(fit_json_contents, f)
+        pe_fit = ng._perecoil_from_fit_json(fit_json_path)
+        check("_perecoil_from_fit_json records fit_json_path and fit_json verbatim (adr/0014)",
+              pe_fit["fit_json_path"] == fit_json_path and pe_fit["fit_json"] == fit_json_contents
+              and pe_fit["kind"] == "fit")
+
+        spec_j = ng.make_grid_spec("NR", dict(k=2, F0=2, V=2, p0=2, dp=2, q0=2, dq=2), perecoil=pe_fit)
+        sp_j, out_j = os.path.join(d, "spec_j.json"), os.path.join(d, "r_j.txt")
+        ng.save_spec(spec_j, sp_j)
+        ng.run_range(sp_j, 0, ng.n_points(spec_j), out_j, quiet=True)
+        h5_j = os.path.join(d, "t_j.h5")
+        ng.merge(sp_j, [out_j], h5_j)
+        t_j = ng.NormInterpolator.from_hdf5(h5_j)
+
+        cmd_j = t_j.rebuild_command({})
+        check("rebuild_command carries PERECOIL_FIT_JSON= for a fit-based table, no warning",
+              f"PERECOIL_FIT_JSON={fit_json_path}" in cmd_j and "WARNING" not in cmd_j and "NOTE" not in cmd_j)
+        check("rebuild_command stays unchanged for a closed_form table", "PERECOIL_FIT_JSON" not in t_cf.rebuild_command({}))
+
+        os.remove(fit_json_path)
+        cmd_missing = t_j.rebuild_command({})
+        check("rebuild_command warns when the recorded fit JSON is missing, with a recovery hint",
+              "is missing" in cmd_missing and f"export-fit-json {h5_j}" in cmd_missing
+              and f"PERECOIL_FIT_JSON={fit_json_path}" in cmd_missing)
+        with open(fit_json_path, "w") as f:
+            json.dump(fit_json_contents, f)
+
+        tampered_path = os.path.join(d, "fitA_tampered.json")
+        with open(tampered_path, "w") as f:
+            json.dump({**fit_json_contents, "b": [7.0, 24.0]}, f)
+        t_j.perecoil["fit_json_path"] = tampered_path
+        cmd_tamper = t_j.rebuild_command({})
+        check("rebuild_command warns when the recorded fit JSON's sha256 no longer matches",
+              "different sha256" in cmd_tamper and "export-fit-json" in cmd_tamper)
+        t_j.perecoil["fit_json_path"] = fit_json_path
+
+        saved_path, saved_json = t_j.perecoil.pop("fit_json_path"), t_j.perecoil.pop("fit_json")
+        cmd_legacy = t_j.rebuild_command({})
+        check("rebuild_command gives a placeholder + note for a pre-adr/0014 fit table",
+              "PERECOIL_FIT_JSON=<path-to-matching-fit.json>" in cmd_legacy and "adr/0014" in cmd_legacy
+              and t_j.perecoil["detector"] in cmd_legacy)
+        t_j.perecoil["fit_json_path"], t_j.perecoil["fit_json"] = saved_path, saved_json
+
+        # ---- adr/0014: export-fit-json recovers a fit-based table's own build input ----
+        exported_path = os.path.join(d, "exported.json")
+        ng.export_fit_json(h5_j, exported_path)
+        with open(exported_path) as f:
+            exported = json.load(f)
+        check("export_fit_json writes the table's own fit_json verbatim", exported == fit_json_contents)
+        check("export_fit_json's output reconstructs a fit with the recorded sha256",
+              ng._perecoil_from_fit_json(exported_path)["sha256"] == t_j.perecoil["sha256"])
+        check("export_fit_json refuses a closed_form table",
+              raises(ValueError, lambda: ng.export_fit_json(h5_cf, os.path.join(d, "x.json"))))
 
 # ---- per-band default boxes ------------------------------------------------
 grid_ER = ng.make_grid_spec("ER", ng.RECOMMENDED_NODES["ER"])
