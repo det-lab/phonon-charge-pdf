@@ -22,6 +22,10 @@ no compiler.
 **If you want normalized PDF values or a likelihood** — a fit, an MCMC, anything beyond
 generating or describing simulated events — you need `Ppq_compiled` (see
 [Fitting](fitting.md)), and it always needs the compiled Fortran library (`Ppq_NR`/`Ppq_ER`).
+Note the keyword there is `PErecoil_fit_NR`/`PErecoil_fit_ER`, not the bare `PErecoil_NR`/
+`PErecoil_ER` above — not a typo: `Ppq_compiled` only ever accepts a `PErecoilFit` (adr/0012
+found a plain table reintroduces a precision floor for the compiled quadrature path),
+while `generate_events` accepts either a `PErecoilFit` or a `PErecoilTable`.
 Three ways to get it, easiest first:
 
 | Option | Command |
