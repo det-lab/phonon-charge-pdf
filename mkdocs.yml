@@ -30,6 +30,7 @@ nav:
   - Home: index.md
   - Two ways to use this: two-ways.md
   - Generating simulated events: python-events.md
+  - The resolution model: resolution-model.md
   - Fitting: fitting.md
   - Using MCMC to get errors: mcmc.md
   - Testing goodness of fit: goodness-of-fit.md
