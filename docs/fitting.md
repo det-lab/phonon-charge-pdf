@@ -132,7 +132,19 @@ wrong.
     people up often enough to call out up front:
 
     - **New ROI:** if your region doesn't match the one a table was built for exactly,
-      `Ppq_compiled` raises at construction rather than silently normalizing wrong.
+      `Ppq_compiled` raises `WindowMismatchError` at construction (a catchable `ValueError`,
+      unlike `OutOfBoxError`/`PriorNotCoveredError` below) rather than silently normalizing
+      wrong — naming the table, both windows, and the rebuild command that covers the
+      requested one, checking every table given before raising so a joint NR+ER fit learns
+      about both mismatches at once, not one rerun at a time:
+
+      ```
+      WindowMismatchError: the NR table tables/norm_NR_ep4-40_eq1-30.h5 was built for a different fit window:
+        table:     ep_range=(4.0, 40.0), eq_range=(1.0, 30.0)
+        requested: ep_range=(2.5, 350.0), eq_range=(0.75, 200.0)
+      A table only normalizes the window it was built for. Use a table built for this window, or build one with:
+        sbatch table_building/slurm/build_table.job NR 2.5 350 0.75 200
+      ```
     - **Parameter range:** a fit that keeps landing on a `BOUNDS` edge is being limited by
       the box, not the data (see "The likelihood function" below) — widen it with `BOX=`.
 
