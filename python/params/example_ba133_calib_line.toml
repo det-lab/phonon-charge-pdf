@@ -1,0 +1,27 @@
+# Example flat parameter file -- adr/0023, docs/parameter-files.md.
+#
+# Loaded with phonon_charge_pdf.params.load_params(path); unpacks directly
+# into generate_events(**params, ...) and into the theta dict Ppq_compiled
+# expects (see docs/python-events.md and docs/fitting.md's "Worked example:
+# a Ba-133 calibration line" sections, which both use this exact file).
+#
+# p0/p10/q0/q10/V/eps are illustrative 14-detector-average values (Lekhraj
+# Pandey's own detector_params.txt in nrFanoII_paper2022, not a fit to a
+# specific real detector) -- swap in your own detector's numbers for real
+# use; k/Z/F0_NR/F0_ER are representative Ge Lindhard/Fano starting points,
+# not a measurement either.
+
+k     = 0.18     # Lindhard k
+Z     = 32.0     # target atomic number (germanium)
+F0_NR = 0.122    # NR Fano factor
+F0_ER = 0.2      # ER Fano factor
+eps   = 3.0e-3   # eps_gamma, keV per e-h pair
+V     = 3.0      # bias voltage, volts
+
+p0  = 0.06421907 # phonon resolution floor, keV
+p10 = 0.48998486 # phonon resolution at the 10.37 keV calibration line, keV
+q0  = 0.23718488 # charge resolution floor, keV
+q10 = 0.27093151 # charge resolution at the 10.37 keV calibration line, keV
+
+ep_range = [2.5, 350.0]  # phonon-energy ROI, keV
+eq_range = [0.75, 200.0] # charge-energy ROI, keV

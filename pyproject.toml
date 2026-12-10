@@ -20,6 +20,11 @@ dependencies = [
 [project.optional-dependencies]
 test = ["matplotlib"]
 
+# python/params.py's flat TOML parameter files (adr/0023): tomllib (reading)
+# is stdlib from 3.11 on, so tomli is only needed below that; tomli_w
+# (writing) has no stdlib equivalent at any version.
+params = ["tomli; python_version<'3.11'", "tomli_w"]
+
 # pymdown-extensions pinned below 12: mkdocstrings 1.0.6 (latest as of this
 # writing) calls pymdownx.highlight.Highlight.__init__() without its `md`
 # argument, which pymdown-extensions made required starting in some 12.x

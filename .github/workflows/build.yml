@@ -334,11 +334,11 @@ jobs:
         # shebang carries the *host* runner's tool-cache path -- one more
         # path that doesn't resolve inside the container.
         #
-        # An editable install of the whole package (pyproject.toml's [test]
-        # extra covers everything below, not a bare numpy/scipy/... list)
-        # so CI also validates that `pip install` itself works, not just
-        # the modules it happens to install.
-        "$pythonLocation/bin/python" -m pip install -e ".[test]"
+        # An editable install of the whole package (pyproject.toml's
+        # [test]/[params] extras cover everything below, not a bare
+        # numpy/scipy/... list) so CI also validates that `pip install`
+        # itself works, not just the modules it happens to install.
+        "$pythonLocation/bin/python" -m pip install -e ".[test,params]"
 
     - name: Validate pip packaging (graceful degradation without Fortran)
       if: ${{ !contains(matrix.container, 'phhargrove') && matrix.compiler != 'ifx' }}
@@ -350,6 +350,9 @@ jobs:
         # the system, while Ppq_compiled fails clearly at construction instead
         # of silently succeeding.
         "$pythonLocation/bin/python" test/python/test_pip_packaging.py
+        # python/params.py (adr/0023) needs no Fortran either -- TOML in,
+        # a plain dict out.
+        "$pythonLocation/bin/python" test/python/test_params.py
 
     - name: Install compiled library to lib/
       if: ${{ !contains(matrix.container, 'phhargrove') && matrix.compiler != 'ifx' }}

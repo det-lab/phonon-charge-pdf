@@ -252,3 +252,65 @@ Maximizing `log_prior + loglike(p)` together, as `neg_log_posterior` does, maxim
 that posterior instead of the likelihood alone: that's exactly what "maximum a
 posteriori" (MAP) means. There's no mathematical difference between "a penalty term
 added to help convergence" and "a prior".
+
+## Worked example: fitting the Ba-133 calibration-line simulation
+
+Continuing [the two simulations built in "Generating simulated events"](python-events.md#worked-example-a-ba-133-calibration-line)
+(`calib_events`, `calibration_ER`, and `full_band_events`, all built from the same
+`python/params/example_ba133_calib_line.toml`) — fit both the same way, in the full 2D
+`(Ep, Eq)` plane, as a pipeline validation: known-truth simulated data in, recovered
+parameters that should land back on the file's own values out.
+
+The calibration-line fit floats only the resolution parameters (`p0, p10, q0, q10`) — `k`,
+`Z`, `F0_ER`, `eps`, `V` are held at the values the data was actually simulated with, since a
+single calibration line alone can't constrain them:
+
+```python
+import numpy as np
+import scipy.optimize
+import phonon_charge_pdf as pdf
+from phonon_charge_pdf import params
+from phonon_charge_pdf.erecoil_fit import CF252_BIEXPONENTIAL_NR
+
+p = params.load_params("python/params/example_ba133_calib_line.toml")
+ep_data, eq_data = calib_events["EP"].to_numpy(), calib_events["EQ"].to_numpy()
+
+# No Ppq_table_* here -- quadrature only. Fine for a one-off validation fit
+# like this one; see "The parameter box" above for building a table for a
+# fit loop or MCMC that calls this many times.
+fit_pdf = pdf.Ppq_compiled(p["ep_range"], p["eq_range"], ep_data, eq_data,
+                      PErecoil_fit_NR=CF252_BIEXPONENTIAL_NR, PErecoil_fit_ER=calibration_ER)
+
+PARAM_NAMES = ("p0", "p10", "q0", "q10")
+FIXED = {name: p[name] for name in ("k", "Z", "F0_ER", "eps", "V")}
+
+def unpack(theta):
+    return dict(zip(PARAM_NAMES, theta), **FIXED)
+
+def neg_loglike(theta):
+    pt = unpack(theta)
+    if pt["p10"] < pt["p0"] or pt["q10"] < pt["q0"]:
+        return np.inf
+    return -np.sum(np.log(fit_pdf.Ppq_normalized_densities_ER(pt)))
+
+theta0 = [p[name] for name in PARAM_NAMES]   # start at the file's own (true) values
+fit_pdf.check_points(unpack(theta0))
+result = scipy.optimize.minimize(neg_loglike, theta0, method="Powell")
+# result.x should land back close to theta0 -- that's the actual check here,
+# not any particular fitted value.
+```
+
+The broader `full_band_events` fit exercises the exact same machinery
+(`loglike`/`loglike_mixture` from the main walkthrough above) across the whole box instead
+of just the calibration line, with all of `k, F0_NR, F0_ER, V, p0, p10, q0, q10` free —
+again comparing recovered values against `p`'s own, rather than against real data, since
+what's being validated here is the pipeline, not a physics result.
+
+Both are fit directly in the full `(Ep, Eq)` plane deliberately — not by collapsing to
+separate 1D `Ep`/`Eq` marginal histograms and fitting those against some other,
+`N`/`Erecoil`-based resolution function. A 1D marginal fit's own best-fit `sigp`/`sigq`
+wouldn't exactly match this 2D fit's: the full model's resolution is evaluated inside the
+`N`/`Erecoil` integral at each point, not collapsed to the single effective value a 1D fit
+would recover (see [The resolution model](resolution-model.md)) — approximately right, but
+formally a different quantity, for no accuracy gained since this project's existing
+machinery already fits the full 2D plane directly.
