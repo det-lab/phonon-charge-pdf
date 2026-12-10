@@ -101,6 +101,39 @@ v = table(k=node_pt["k"], F0=node_pt["F0"], V=node_pt["V"], p0=node_pt["p0"],
 check("exact at a node", abs(v - poly(node_pt, degs)) < 1e-13 * abs(v))
 mid = dict(k=0.175, F0=1e-2, V=3.0, p0=0.064, p10=0.5, q0=0.2, q10=0.3)
 
+# ---- check_window / WindowMismatchError (issue #59): same tolerance as
+# the inline tuple comparison it replaces (np.allclose, rtol=0, atol=1e-12),
+# a catchable ValueError (not adr/0017's uncatchable kind -- rebuilding the
+# table is a real fix, not a structural mismatch), named table+windows, and
+# a rebuild hint.
+check("a matching window passes", table.check_window(table.ep_range, table.eq_range) is None)
+check("4 matches 4.0 (atol, not exact equality)",
+      table.check_window((float(table.ep_range[0]), table.ep_range[1]), table.eq_range) is None)
+bad_ep, bad_eq = (3.0, 85.0), (2.0, 40.0)
+exc = None
+try:
+    table.check_window(bad_ep, bad_eq)
+except ng.WindowMismatchError as e:
+    exc = e
+check("a window mismatch raises WindowMismatchError, which is also a ValueError",
+      exc is not None and isinstance(exc, ValueError))
+check("WindowMismatchError carries both windows and the table's source",
+      exc.table_window == (tuple(table.ep_range), tuple(table.eq_range))
+      and exc.requested_window == (tuple(bad_ep), tuple(bad_eq)) and exc.source == table.source)
+check("the message names the table, both windows, and a rebuild command",
+      str(table.source or "(in memory)") in str(exc) and "ep_range=(3.0, 85.0)" in str(exc)
+      and "eq_range=(2.0, 40.0)" in str(exc)
+      and f"sbatch table_building/slurm/build_table.job {table.band} 3 85 2 40" in str(exc))
+exc_no_hint = None
+try:
+    table.check_window(bad_ep, bad_eq, rebuild_hint=False)
+except ng.WindowMismatchError as e:
+    exc_no_hint = e
+check("check_window(rebuild_hint=False) omits the command", exc_no_hint is not None and "sbatch" not in str(exc_no_hint))
+cmd_win = table.rebuild_command({"V": (2.5, 4.0)}, ep_range=bad_ep, eq_range=bad_eq)
+check("rebuild_command carries a custom box and the requested window together",
+      'BOX="V=2.5:4"' in cmd_win and f"{table.band} 3 85 2 40" in cmd_win)
+
 # OutOfBoxError's raise site in NormInterpolator.__call__/check_prior/
 # check_points became a fatal() call (os._exit(), not a catchable
 # exception, adr/0017) -- testing it means a subprocess, the same way
