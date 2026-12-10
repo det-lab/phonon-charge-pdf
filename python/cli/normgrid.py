@@ -52,6 +52,7 @@ import hashlib
 import json
 import math
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -830,14 +831,57 @@ class NormInterpolator:
     def rebuild_command(self, need):
         """The build_table command for a table whose box also covers `need`
         ({axis: (lo, hi)}): BOX lists every axis that then differs from the
-        band's default box, rounded outward."""
+        band's default box, rounded outward. For a fit-based table
+        (self.perecoil["kind"] == "fit"), also carries PERECOIL_FIT_JSON=
+        (adr/0014) so the rebuilt table keeps this one's spectrum rather
+        than silently falling back to the closed form -- which
+        Ppq_compiled._check_perecoil (adr/0002) would then reject against
+        the caller's own PErecoil_fit_*, wasting a full cluster build. A
+        closed_form table (including one built with CF252_BIEXPONENTIAL_NR/ER
+        passed explicitly, adr/0011) gets exactly today's command."""
         box = {a: (min(self.box[a][0], need[a][0]), max(self.box[a][1], need[a][1])) if a in need
                else self.box[a] for a in self.axes}
         default = default_box(self.band)
         spec = " ".join(f"{a}={format_box_range(*box[a])}" for a in self.axes
                         if not np.allclose(box[a], default[a], rtol=1e-9, atol=0))
         region = " ".join(f"{r:g}" for r in self.ep_range + self.eq_range)
-        return f'BOX="{spec}" sbatch table_building/slurm/build_table.job {self.band} {region}'
+        cmd = f'BOX="{spec}" sbatch table_building/slurm/build_table.job {self.band} {region}'
+        if self.perecoil.get("kind") != "fit":
+            return cmd
+        return self._splice_perecoil_fit_json(cmd)
+
+    def _splice_perecoil_fit_json(self, cmd):
+        """adr/0014: insert PERECOIL_FIT_JSON=<path> into cmd right after
+        BOX= (the same order build_table.sh's own retry hint already
+        uses), for a table whose perecoil["kind"] == "fit". Warns rather
+        than raises on any problem with the recorded path: this runs
+        while another error (PriorNotCoveredError, WindowMismatchError)
+        is already being constructed, and raising here would hide it."""
+        pe = self.perecoil
+        path = pe.get("fit_json_path")
+        detector, cal_source, sha = pe.get("detector", ""), pe.get("calibration_source", ""), pe.get("sha256", "")
+        if path is None:
+            return (cmd.replace(" sbatch", " PERECOIL_FIT_JSON=<path-to-matching-fit.json> sbatch", 1)
+                    + f"\n  NOTE: this table was built before adr/0014 started recording the fit JSON "
+                      f"path -- substitute a real path to a fit JSON matching "
+                      f"detector={detector!r} calibration_source={cal_source!r} sha256={sha!r}.")
+        cmd = cmd.replace(" sbatch", f" PERECOIL_FIT_JSON={shlex.quote(path)} sbatch", 1)
+        repo_root = os.path.dirname(_PYTHON_DIR)
+        resolved = path if os.path.isabs(path) else os.path.join(repo_root, path)
+        if not os.path.isfile(resolved):
+            reason = f"{path} is missing"
+        else:
+            try:
+                current_sha = _perecoil_from_fit_json(resolved).get("sha256")
+            except Exception:
+                reason = f"{path} is unreadable"
+            else:
+                reason = None if current_sha == sha else f"{path} has a different sha256 than this table was built with"
+        if reason is None:
+            return cmd
+        return (cmd + f"\n  WARNING: {reason} -- the command above would rebuild with the wrong spectrum. "
+                f"Recover a matching file with:\n"
+                f"  python python/cli/normgrid.py export-fit-json {self.source or '<this_table.h5>'} {shlex.quote(path)}")
 
 
 def _round_out(x, up, sig=4):
@@ -871,6 +915,32 @@ def parse_box(items, band):
             raise ValueError(f"box entry {item!r}: need LO < HI")
         box[axis] = (lo, hi)
     return box
+
+
+def export_fit_json(table_path, out_path):
+    """adr/0014 decision #4: write a fit-based table's own recorded
+    perecoil["fit_json"] back out to out_path, verbatim -- the only
+    recovery rebuild_command's warning can offer when the path it
+    recorded is missing, unreadable, or has drifted. Raises ValueError
+    if the table has no fit_json to export: either it's a closed_form
+    table (nothing was ever built from a fit JSON), or it predates
+    adr/0014 (fit-based, but built before this was recorded). Confirms
+    the written file round-trips to the table's own recorded sha256
+    before returning -- a mismatch here would mean this function's own
+    bug, not the user's, so it's a plain assertion, not a message aimed
+    at the user."""
+    table = NormInterpolator.from_hdf5(table_path)
+    pe = table.perecoil
+    if pe.get("kind") != "fit" or "fit_json" not in pe:
+        raise ValueError(
+            f"{table_path}: no fit_json to export -- perecoil={pe!r} "
+            f"({'a closed_form table' if pe.get('kind') == 'closed_form' else 'built before adr/0014 recorded it'})")
+    with open(out_path, "w") as f:
+        json.dump(pe["fit_json"], f, indent=2)
+    written_sha = _perecoil_from_fit_json(out_path)["sha256"]
+    assert written_sha == pe["sha256"], (
+        f"export_fit_json's own round trip failed: wrote sha256={written_sha!r}, "
+        f"table recorded sha256={pe['sha256']!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -935,11 +1005,19 @@ def _perecoil_from_fit_json(path):
     required together -- adr/0019), and the three "gauss_..." fields (a
     Gaussian line, required together -- adr/0020) are independent
     optional additions on top -- see adr/0018) -- and return its own
-    perecoil_identity(). A fit has no dedicated file format of its own
-    (unlike the table this used to be: a fit is a handful of numbers, not
-    worth one -- adr/0012-perecoil-handles-register-a-fit-not-a-
-    table.md); this is deliberately the plainest thing that can hold
-    them. `a`/`b`/`C` here are the RAW (pre-normalization) fit
+    perecoil_identity(), plus `fit_json_path`/`fit_json` (adr/0014): the
+    path exactly as given here, and the JSON file's parsed contents,
+    verbatim (raw a/b/C, erecoil_max, metadata) -- so a table built from
+    this spec records enough to reproduce the build later
+    (NormInterpolator.rebuild_command), not just the fit's identity.
+    Added here, not in PErecoilFit.perecoil_identity() itself: a
+    PErecoilFit built directly (not from a JSON file, e.g.
+    CF252_BIEXPONENTIAL_NR/ER) has no path to record, and this is the
+    only place that has one. A fit has no dedicated file format of its
+    own (unlike the table this used to be: a fit is a handful of
+    numbers, not worth one -- adr/0012-perecoil-handles-register-a-fit-
+    not-a-table.md); this is deliberately the plainest thing that can
+    hold them. `a`/`b`/`C` here are the RAW (pre-normalization) fit
     coefficients and the Erecoil range they were fit over -- exactly
     erecoil_fit.fit_sum_of_exponentials' own return value's shape, not
     the already-normalized output of perecoil_identity() (constructing a
@@ -958,7 +1036,7 @@ def _perecoil_from_fit_json(path):
                                   "bump_decay_1", "bump_decay_2", "bump_decay_mix",
                                   "gauss_amplitude", "gauss_mu", "gauss_sigma") if k in spec}
     fit = PErecoilFit(spec["a"], spec["b"], spec["C"], erecoil_max=spec["erecoil_max"], **kwargs)
-    return fit.perecoil_identity()
+    return {**fit.perecoil_identity(), "fit_json_path": str(path), "fit_json": spec}
 
 
 def main(argv=None):
@@ -1039,6 +1117,10 @@ def main(argv=None):
     p.add_argument("--accept", type=float, default=None, metavar="REL_ERR",
                    help="exit status 1 if the worst held-out relative error exceeds this")
 
+    p = sub.add_parser("export-fit-json", help="recover a fit-based table's own PErecoil fit JSON (adr/0014)")
+    p.add_argument("table", help="an .h5 normalization table built with --perecoil-fit-json")
+    p.add_argument("out", help="path to write the recovered fit JSON to")
+
     a = ap.parse_args(argv)
     expand = lambda pats: sorted({f for pat in pats for f in (glob.glob(pat) or [pat])})
 
@@ -1080,6 +1162,9 @@ def main(argv=None):
         errs = validate(a.table, a.heldout_spec, expand(a.results), accept=a.accept)
         if a.accept is not None and errs.max() > a.accept:
             sys.exit(1)
+    elif a.cmd == "export-fit-json":
+        export_fit_json(a.table, a.out)
+        print(f"wrote {a.out}")
 
 
 if __name__ == "__main__":
