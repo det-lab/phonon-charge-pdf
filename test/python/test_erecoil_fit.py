@@ -341,6 +341,34 @@ ks_wrong_continuum = check_fit_against_events(wrong_continuum, events_td)
 check("check_fit_against_events rejects a delta fit whose continuum shape is wrong (p < 0.01)",
      ks_wrong_continuum.pvalue < 0.01, detail=f"p={ks_wrong_continuum.pvalue}")
 
+# ---- PErecoilFit.sample() on a fit with e_line/w_line (issue #70): the
+# line previously contributed zero probability mass to sample()'s own
+# output, silently, even though it's correctly weighted in the PDF
+# (__call__/check_fit_against_events above). Round-trip self-consistency
+# is the actual regression guard: sample from fit_td, then check fit_td's
+# own check_fit_against_events (the same delta-vs-continuum KS split used
+# above) validates that sample -- exactly the property issue #70 broke. ----
+sampled_td = fit_td.sample(20000, np.random.default_rng(41))
+line_frac_sampled = float(np.mean(sampled_td == fit_td.e_line))
+check("PErecoilFit.sample() draws a nonzero fraction exactly at e_line",
+     line_frac_sampled > 0, detail=f"frac={line_frac_sampled}")
+check("PErecoilFit.sample()'s line fraction matches w_line within sampling noise",
+     abs(line_frac_sampled - fit_td.w_line) < 5.0 * np.sqrt(fit_td.w_line * (1 - fit_td.w_line) / 20000),
+     detail=f"got={line_frac_sampled} want={fit_td.w_line}")
+ks_sampled_td = check_fit_against_events(fit_td, sampled_td)
+check("PErecoilFit.sample() on a fit with e_line is self-consistent with its own PDF (p > 0.01)",
+     ks_sampled_td.pvalue > 0.01, detail=f"p={ks_sampled_td.pvalue}")
+
+# A pure delta-plus-flat-background fit (no exponential term at all --
+# a=[]/b=[]) used to crash sample() outright (np.max on a zero-size
+# array); the fix above guards it as 0.0 since there's no exponential
+# term's own scale to measure a grid from.
+pure_delta_bg = PErecoilFit(np.array([]), np.array([]), 1.0, erecoil_max=100.0,
+                           x0_off=200.0, w0_off=10.0, e_line=50.0, w_line=1.0)
+sampled_pure = pure_delta_bg.sample(100, np.random.default_rng(43))
+check("PErecoilFit.sample() works with no exponential term (a=[], b=[])",
+     len(sampled_pure) == 100)
+
 # --- bump term (adr/0019, ported from Cf-252 ER's own bump+step-floor
 # family) -- construction/validation, then a full fit against synthetic
 # data generated from a known truth.
