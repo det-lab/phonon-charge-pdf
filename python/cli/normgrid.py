@@ -163,6 +163,21 @@ class PriorNotCoveredError(ValueError):
     box; raised at setup by NormInterpolator.check_prior / check_points."""
 
 
+class WindowMismatchError(ValueError):
+    """A table was built for a different (ep_range, eq_range) fit window
+    than requested; raised by NormInterpolator.check_window /
+    Ppq_compiled._load_table. Carries table_window, requested_window (each
+    an (ep_range, eq_range) pair) and source (the table's file), as
+    OutOfBoxError carries its own query details. A ValueError like the
+    inline check it replaces, so an existing `except ValueError` still
+    catches it; this is a catchable, retry-fixable (rebuild the table)
+    configuration mistake, not the adr/0017 kind."""
+
+    def __init__(self, message, *, table_window=None, requested_window=None, source=""):
+        super().__init__(message)
+        self.table_window, self.requested_window, self.source = table_window, requested_window, source
+
+
 def fatal(exc):
     """Print exc and terminate the process immediately via os._exit() --
     never raise it (adr/0017). OutOfBoxError and PriorNotCoveredError both
@@ -828,27 +843,64 @@ class NormInterpolator:
         tol = 1e-12 * (hi - lo)
         return lo - tol <= r[0] and r[1] <= hi + tol
 
-    def rebuild_command(self, need):
+    def rebuild_command(self, need=None, *, ep_range=None, eq_range=None):
         """The build_table command for a table whose box also covers `need`
-        ({axis: (lo, hi)}): BOX lists every axis that then differs from the
-        band's default box, rounded outward. For a fit-based table
-        (self.perecoil["kind"] == "fit"), also carries PERECOIL_FIT_JSON=
-        (adr/0014) so the rebuilt table keeps this one's spectrum rather
-        than silently falling back to the closed form -- which
-        Ppq_compiled._check_perecoil (adr/0002) would then reject against
-        the caller's own PErecoil_fit_*, wasting a full cluster build. A
-        closed_form table (including one built with CF252_BIEXPONENTIAL_NR/ER
-        passed explicitly, adr/0011) gets exactly today's command."""
+        ({axis: (lo, hi)}, default none), rounded outward: BOX lists every
+        axis that then differs from the band's default box. With
+        ep_range=/eq_range= (default: this table's own), the region
+        substituted in is the requested window, not this table's -- the
+        hint WindowMismatchError gives, where the box is unchanged but the
+        window is wrong. For a fit-based table (self.perecoil["kind"] ==
+        "fit"), also carries PERECOIL_FIT_JSON= (adr/0014) so the rebuilt
+        table keeps this one's spectrum rather than silently falling back
+        to the closed form -- which Ppq_compiled._check_perecoil (adr/0002)
+        would then reject against the caller's own PErecoil_fit_*, wasting
+        a full cluster build. A closed_form table (including one built
+        with CF252_BIEXPONENTIAL_NR/ER passed explicitly, adr/0011) gets
+        exactly today's command."""
+        need = need or {}
         box = {a: (min(self.box[a][0], need[a][0]), max(self.box[a][1], need[a][1])) if a in need
                else self.box[a] for a in self.axes}
         default = default_box(self.band)
         spec = " ".join(f"{a}={format_box_range(*box[a])}" for a in self.axes
                         if not np.allclose(box[a], default[a], rtol=1e-9, atol=0))
-        region = " ".join(f"{r:g}" for r in self.ep_range + self.eq_range)
+        region = " ".join(f"{r:g}" for r in (ep_range or self.ep_range) + (eq_range or self.eq_range))
         cmd = f'BOX="{spec}" sbatch table_building/slurm/build_table.job {self.band} {region}'
         if self.perecoil.get("kind") != "fit":
             return cmd
         return self._splice_perecoil_fit_json(cmd)
+
+    def window_matches(self, ep_range, eq_range):
+        """True if (ep_range, eq_range) matches the window this table was
+        built for (np.allclose, rtol=0, atol=1e-12, the same test
+        _load_table used inline before check_window existed). The
+        non-raising form, for a caller (Ppq_compiled) that checks several
+        tables before raising one combined WindowMismatchError."""
+        return (np.allclose(self.ep_range, ep_range, rtol=0, atol=1e-12)
+                and np.allclose(self.eq_range, eq_range, rtol=0, atol=1e-12))
+
+    def check_window(self, ep_range, eq_range, *, need=None, rebuild_hint=True):
+        """Raise WindowMismatchError unless window_matches(ep_range,
+        eq_range). A table only normalizes the window it was built for: no
+        subset of a wider window gives a narrower one's value, so there is
+        no fallback short of rebuilding. Call it in place of a bare
+        ValueError so the message names the table and the rebuild command
+        that would cover the requested window, the same way
+        PriorNotCoveredError already does for the box. need: an extra
+        {axis: (lo, hi)} box to fold into the rebuild hint (e.g. from
+        required_box(prior_bounds)), when a prior is also being checked --
+        one rebuild then covers both."""
+        if self.window_matches(ep_range, eq_range):
+            return
+        msg = (f"the {self.band} table {self.source or '(in memory)'} was built for a different fit window:\n"
+               f"  table:     ep_range={tuple(self.ep_range)}, eq_range={tuple(self.eq_range)}\n"
+               f"  requested: ep_range={tuple(ep_range)}, eq_range={tuple(eq_range)}\n"
+               "A table only normalizes the window it was built for. Use a table built for this window, "
+               "or build one with:")
+        if rebuild_hint:
+            msg += "\n  " + self.rebuild_command(need, ep_range=ep_range, eq_range=eq_range)
+        raise WindowMismatchError(msg, table_window=(tuple(self.ep_range), tuple(self.eq_range)),
+                                  requested_window=(tuple(ep_range), tuple(eq_range)), source=self.source)
 
     def _splice_perecoil_fit_json(self, cmd):
         """adr/0014: insert PERECOIL_FIT_JSON=<path> into cmd right after
