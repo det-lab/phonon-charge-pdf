@@ -180,20 +180,54 @@ class PErecoilTable:
                    source_file=source_file, provenance=provenance, source=str(path))
 
     @classmethod
-    def from_fit(cls, fit, n_grid=2000):
+    def from_fit(cls, fit, n_grid=2000, *, grid_max=None):
         """Build a PErecoilTable by evaluating a PErecoilFit (erecoil_fit.py,
-        typically loaded via erecoil_fit.load_fit) on a fine grid over its
-        own [valid_min, valid_max] -- the exact same trusted region the
-        fit itself already enforces on direct calls (OutOfBoxError
-        outside it). Lets event_generator.py's sampling draw from the
-        identical registered coefficients the Fortran integration path
-        uses (fit.fortran_params), rather than a second, independently-
-        specified source for "the same" detector/band.
+        typically loaded via erecoil_fit.load_fit) on a fine grid over
+        [valid_min, grid_max] -- by default its own [valid_min, valid_max],
+        the exact same trusted region the fit itself already enforces on
+        direct calls (OutOfBoxError outside it). Lets event_generator.py's
+        sampling draw from the identical registered coefficients the
+        Fortran integration path uses (fit.fortran_params), rather than a
+        second, independently-specified source for "the same"
+        detector/band.
+
+        grid_max : override the grid's upper edge to something tighter
+        than valid_max (never looser -- the fit itself refuses a query
+        past valid_max). PErecoilFit.sample() uses this: valid_max can be
+        set far past where a fit's density is non-negligible (e.g.
+        CF252_BIEXPONENTIAL_NR/ER's erecoil_max=1e5, chosen only so the
+        *normalization* integral is accurate -- see their own
+        definition's comment), and spreading n_grid points evenly over a
+        huge, mostly-empty tail starves the region that is actually
+        populated of resolution.
+
+        Log-spaced (geometric), not linear: a sum of exponentials can mix
+        decay lengths that differ by orders of magnitude (e.g.
+        CF252_BIEXPONENTIAL_ER's 0.17 keV and 279.6 keV terms -- a 1600x
+        spread), and no single *linear* grid resolves both a sharp
+        near-zero feature and a broad tail at once. Geometric spacing
+        gives every decade of Erecoil the same share of n_grid regardless
+        of its absolute scale. valid_min itself (usually 0.0, where
+        geomspace can't start) is always included as its own first knot;
+        the geometric part starts from a small, grid_max-relative epsilon
+        rather than a fixed absolute one, so it still makes sense when
+        grid_max is tightened by orders of magnitude from valid_max.
+        (Linear spacing used to starve the populated region badly enough
+        to make the interpolant's own PCHIP slope computation divide by
+        zero across the dead stretch -- `overflow encountered in divide`
+        -- corrupting the sampled distribution right where the density
+        actually lives.)
 
         fit is duck-typed (anything with __call__, valid_min, valid_max,
         detector, band, calibration_source, source) -- this module takes
         no import-time dependency on erecoil_fit for it."""
-        grid = np.linspace(fit.valid_min, fit.valid_max, n_grid)
+        lo = fit.valid_min
+        hi = fit.valid_max if grid_max is None else min(grid_max, fit.valid_max)
+        if lo <= 0:
+            eps = hi * 1e-6
+            grid = np.concatenate(([lo], np.geomspace(eps, hi, n_grid - 1)))
+        else:
+            grid = np.geomspace(lo, hi, n_grid)
         density = fit(grid)
         return cls(grid, density, detector=fit.detector, band=fit.band,
                   calibration_source=fit.calibration_source, source=fit.source)

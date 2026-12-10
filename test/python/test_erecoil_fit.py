@@ -498,14 +498,38 @@ check("PErecoilTable.from_fit's samples fall within the fit's own valid region",
                 & (samples_from_fit <= fit_registry.valid_max))))
 
 # ---- PErecoilFit.sample() (adr/0011): delegates to PErecoilTable.from_fit,
-# so it should agree with calling that directly, for both a curated fit and
-# a closed-form one. ----
-for fit, label in [(fit_registry, "a curated fit"), (CF252_BIEXPONENTIAL_NR, "CF252_BIEXPONENTIAL_NR")]:
-    direct = fit.sample(2000, np.random.default_rng(1))
-    via_table = PErecoilTable.from_fit(fit).sample(2000, np.random.default_rng(1))
-    check(f"PErecoilFit.sample() ({label}) matches PErecoilTable.from_fit(fit).sample() "
-         "for the same rng state",
-         np.array_equal(direct, via_table))
+# so it should agree with calling that directly -- for a curated fit, whose
+# valid_max is already a reasonable sampling range, so sample()'s own
+# grid_max tightening (see its docstring) is a no-op here. ----
+direct = fit_registry.sample(2000, np.random.default_rng(1))
+via_table = PErecoilTable.from_fit(fit_registry).sample(2000, np.random.default_rng(1))
+check("PErecoilFit.sample() (a curated fit) matches PErecoilTable.from_fit(fit).sample() "
+     "for the same rng state",
+     np.array_equal(direct, via_table))
+
+# ---- PErecoilFit.sample() on CF252_BIEXPONENTIAL_NR/ER: valid_max=1e5 is
+# only reasonable for the *normalization* integral (adr/0011), so these two
+# specifically exercise sample()'s grid_max tightening against an
+# independent, exact reference -- plain np.random draws from the same
+# mixture-of-exponentials these fits are built from (Ppq_py._PNa/_PNb/_PNd,
+# _PGa/_PGb/_PGd). A regression guard for the real bug this uncovered: a
+# fixed *linear* grid over [0, 1e5] starves a biexponential's sharp near-
+# zero structure of resolution so badly that the interpolant's own PCHIP
+# slope computation divides by zero across the resulting dead stretch,
+# silently corrupting every sampled Erecoil (caught by
+# test_chisquare_simulator_nr.py/_er.py's end-to-end physics check, not by
+# this file, before this regression guard was added). ----
+import Ppq_py as _ppq
+from scipy.stats import ks_2samp
+for fit, a, b, d, label in [(CF252_BIEXPONENTIAL_NR, _ppq._PNa, _ppq._PNb, _ppq._PNd, "CF252_BIEXPONENTIAL_NR"),
+                            (CF252_BIEXPONENTIAL_ER, _ppq._PGa, _ppq._PGb, _ppq._PGd, "CF252_BIEXPONENTIAL_ER")]:
+    rng = np.random.default_rng(2)
+    is_fast = rng.random(50000) < a
+    reference = np.where(is_fast, rng.exponential(b, 50000), rng.exponential(d, 50000))
+    sampled = fit.sample(50000, np.random.default_rng(2))
+    pvalue = ks_2samp(reference, sampled).pvalue
+    check(f"PErecoilFit.sample() ({label}) matches the exact analytic biexponential (KS p={pvalue:.3f})",
+         pvalue > 0.01)
 
 # ---- PErecoilTable.perecoil_identity() (adr/0011): round-trips through its
 # own sha256 the same way PErecoilFit's already does. ----
