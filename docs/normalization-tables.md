@@ -12,10 +12,10 @@ inside a table and checked on every call.
 
 - **Axes.** `k`, `F0` (used *linearly* — the integral is smooth in F0 but not in log F0, so
   3 nodes give ~3e-9 where log F0 needs 9+), `V`, `p0`, `dp = p10 - p0`, `q0`,
-  `dq = q10 - q0`. The resolution model `sigp² = p0² + (p10² - p0²)(Ep/c)²` (`c` = 10.37 keV,
-  the Ba-133 calibration line's true energy, `CALIB_LINE_KEV`/`calib_line_keV` --
-  adr/0022) is only defined for `p10 >= p0` (likewise `q10 >= q0`), so a plain `(p0, p10)`
-  or `(q0, q10)` box would
+  `dq = q10 - q0`. The resolution model (`sigp² = p0² + (p10² - p0²)(Ep/c)²` -- see
+  [The resolution model](resolution-model.md) for what `c` and every term means) is only
+  defined for `p10 >= p0` (likewise `q10 >= q0`), so a plain `(p0, p10)` or `(q0, q10)` box
+  would
   contain unphysical corners (the `q0` and `q10` ranges overlap); `dp >= 0` and `dq >= 0`
   keep the box rectangular. Query the table with the physical `p10`/`q10`; it converts.
   `Ppq_region_NR`/`Ppq_region_ER` now error out in ~0.3 s on such inputs (and on
