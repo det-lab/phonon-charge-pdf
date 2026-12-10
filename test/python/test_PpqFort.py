@@ -114,7 +114,8 @@ result_fort = api.pq_given_Erecoil_NR(ctypes.c_double(Erecoil), ctypes.c_double(
                            ctypes.c_double(F0), ctypes.c_double(eps),
                            ctypes.c_double(V), ctypes.c_double(p0), ctypes.c_double(p10),
                            ctypes.c_double(q0), ctypes.c_double(q10))
-result_py = ppq.pq_given_Erecoil_NR(Erecoil, Ep, Eq, k=k, Z=Z, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10)
+result_py = ppq.pq_given_Erecoil_NR(Erecoil, Ep, Eq, k=k, Z=Z, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10,
+                                    PErecoil=ppq.PErecoil_NR)
 print('back in python after running function pq_given_Erecoil_NR')
 print('The fortran result is ', result_fort)
 print('The python result is ', result_py)
@@ -128,7 +129,8 @@ result_fort = api.pq_given_Erecoil_ER(ctypes.c_double(Erecoil), ctypes.c_double(
                            ctypes.c_double(F0), ctypes.c_double(eps),
                            ctypes.c_double(V), ctypes.c_double(p0), ctypes.c_double(p10),
                            ctypes.c_double(q0), ctypes.c_double(q10))
-result_py = ppq.pq_given_Erecoil_ER(Erecoil, Ep, Eq, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10)
+result_py = ppq.pq_given_Erecoil_ER(Erecoil, Ep, Eq, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10,
+                                    PErecoil=ppq.PErecoil_ER)
 print('back in python after running function pq_given_Erecoil_ER')
 print('The fortran result is ', result_fort)
 print('The python result is ', result_py)
@@ -145,7 +147,8 @@ result_fort = api.Ppq_NR(ctypes.c_double(Ep), ctypes.c_double(Eq),
                        ctypes.c_double(F0), ctypes.c_double(eps),
                        ctypes.c_double(V), ctypes.c_double(p0), ctypes.c_double(p10),
                        ctypes.c_double(q0), ctypes.c_double(q10), ctypes.c_int(0))
-result_py = ppq.Ppq_inspect_NR(Ep, Eq, k=k, Z=Z, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10, erecoil_step=0.1)["value"]
+result_py = ppq.Ppq_inspect_NR(Ep, Eq, k=k, Z=Z, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10,
+                               erecoil_step=0.1, PErecoil=ppq.PErecoil_NR)["value"]
 print('back in python after running function Ppq_NR')
 print('The fortran result is ', result_fort)
 print('The python result is ', result_py)
@@ -163,7 +166,8 @@ result_fort = api.Ppq_ER(ctypes.c_double(Ep), ctypes.c_double(Eq),
                        ctypes.c_double(F0), ctypes.c_double(eps),
                        ctypes.c_double(V), ctypes.c_double(p0), ctypes.c_double(p10),
                        ctypes.c_double(q0), ctypes.c_double(q10), ctypes.c_int(0))
-result_py = ppq.Ppq_inspect_ER(Ep, Eq, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10, erecoil_step=0.01)["value"]
+result_py = ppq.Ppq_inspect_ER(Ep, Eq, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10,
+                               erecoil_step=0.01, PErecoil=ppq.PErecoil_ER)["value"]
 print('back in python after running function Ppq_ER')
 print('The fortran result is ', result_fort)
 print('The python result is ', result_py)

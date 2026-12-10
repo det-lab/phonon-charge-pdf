@@ -1,7 +1,7 @@
 """
 Chi-square distribution test: NR physics simulator vs Fortran Ppq_NR -- the
 simulator samples Erecoil from a real tabulated PErecoil
-(erecoil_tables/402_NR_Cf.h5, via generate_events()'s p_erecoil_NR), while
+(erecoil_tables/402_NR_Cf.h5, via generate_events()'s PErecoil_NR), while
 the compiled PDF evaluates a smooth FIT (erecoil_fit.PErecoilFit) built to
 track that same table closely (see FIT_NR below) -- the table-aware sibling
 of test_chisquare_simulator_nr.py, which checks exactly the same thing for
@@ -82,7 +82,7 @@ sys.path.insert(0, str(REPO_ROOT / "python" / "internal"))
 
 from event_generator import generate_events
 from erecoil_table import PErecoilTable
-from erecoil_fit import fit_sum_of_exponentials
+from erecoil_fit import fit_sum_of_exponentials, CF252_BIEXPONENTIAL_ER
 # Unnormalized is fine: this test only compares the PDF's *shape* against
 # simulated events (chi-square binning), not absolute probability.  For a
 # fit or MCMC, use Ppq_compiled (python/Ppq_fort.py) instead.
@@ -158,29 +158,31 @@ N_WORKERS = os.cpu_count()
 # generate_events_NR has no ROI cropping of its own (see
 # test_chisquare_simulator_nr.py's own sampler_NR for why this uses the
 # top-level generate_events instead): fraction_ER=0.0 is deterministically
-# pure-NR, and it already crops to ep_range/eq_range. The ER spectrum
-# parameters (F0_ER, mix_frac_ER, scale_fast_ER, scale_slow_ER) are still
-# required (generate_events() always needs both bands' parameters) but
-# never actually used here, since zero ER events are ever generated --
-# same reasoning as that script's sampler_NR.
+# pure-NR, and it already crops to ep_range/eq_range. F0_ER is still
+# required (generate_events() always needs both bands' Fano factor) but
+# never actually used here, since zero ER events are ever generated;
+# PErecoil_ER=None is explicitly allowed for exactly that case (adr/0011)
+# -- same reasoning as that script's sampler_NR.
 def sampler_NR_table(n, seed=None):
     events = generate_events(
         n, fraction_ER=0.0, seed=seed, ep_range=EP_RANGE, eq_range=EQ_RANGE,
         k=PARAMS["k"], Z=PARAMS["Z"], F0_NR=PARAMS["F0"], F0_ER=0.2,
         eps=PARAMS["eps"], V=PARAMS["V"], p0=PARAMS["p0"], p10=PARAMS["p10"],
         q0=PARAMS["q0"], q10=PARAMS["q10"],
-        mix_frac_NR=0.0, scale_fast_NR=1.0, scale_slow_NR=1.0,  # unused: p_erecoil_NR overrides
-        mix_frac_ER=0.573211975, scale_fast_ER=0.169520023, scale_slow_ER=279.552394,
-        p_erecoil_NR=TABLE_NR,
+        PErecoil_NR=TABLE_NR, PErecoil_ER=None,
     )
     return events["EP"].to_numpy(), events["EQ"].to_numpy()
 
 # ---------------------------------------------------------------------------
 # Build the Fortran PDF wrapper -- Ppq_densities loads TABLE_NR once, at
 # construction, rather than per call (see that class's own docstring).
+# PErecoil_fit_ER is required (adr/0011) but never actually used below,
+# since only density_NR is ever called here -- same reasoning as
+# sampler_NR_table's unused F0_ER/PErecoil_ER above.
 # ---------------------------------------------------------------------------
 print(f"Loading Fortran Ppq_NR PDF with a fitted PErecoil ({N_WORKERS} workers)...")
-pq_densities = Ppq_densities(EP_RANGE, EQ_RANGE, PErecoil_fit_NR=FIT_NR, n_workers=N_WORKERS)
+pq_densities = Ppq_densities(EP_RANGE, EQ_RANGE, PErecoil_fit_NR=FIT_NR,
+                             PErecoil_fit_ER=CF252_BIEXPONENTIAL_ER, n_workers=N_WORKERS)
 pdf_fort = lambda ep, eq: pq_densities.density_NR(ep, eq, **PARAMS)
 
 # Quick sanity check on the sampler

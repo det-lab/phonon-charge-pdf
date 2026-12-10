@@ -13,13 +13,13 @@ environment that can `pip install` this package, compiled library or not.
 Quickstart
 ----------
     from event_generator import generate_events
+    from erecoil_fit import CF252_BIEXPONENTIAL_NR, CF252_BIEXPONENTIAL_ER
     events = generate_events(
         target_size=20_000, fraction_ER=0.6, seed=8,
         ep_range=(2.5, 350.0), eq_range=(0.75, 200.0),
         k=0.18, Z=32.0, F0_NR=0.122, F0_ER=0.2, eps=3.0e-3, V=3.0,
         p0=0.06421907, p10=0.48998486, q0=0.23718488, q10=0.27093151,
-        mix_frac_NR=0.53693208, scale_fast_NR=6.41515782, scale_slow_NR=23.71789286,
-        mix_frac_ER=0.573211975, scale_fast_ER=0.169520023, scale_slow_ER=279.552394,
+        PErecoil_NR=CF252_BIEXPONENTIAL_NR, PErecoil_ER=CF252_BIEXPONENTIAL_ER,
     )
     Ep, Eq = events["EP"].to_numpy(), events["EQ"].to_numpy()
 
@@ -30,15 +30,16 @@ and anything in between generates a mix.
 
 Physical picture
 -----------------
-Each event starts from a true recoil energy Erecoil, drawn from the species'
-biexponential spectrum (PErecoil_ER for electron recoils, PErecoil_NR for nuclear
-recoils) -- or, if p_erecoil_NR/p_erecoil_ER is given, from that tabulated
-spectrum instead (see erecoil_table.PErecoilTable). Erecoil then produces a
-Fano-broadened number of e/h pairs N, which
-in turn sets the phonon energy Ep (recoil + Neganov-Luke) and charge
-energy Eq (N * eps), each further smeared by its own detector resolution:
+Each event starts from a true recoil energy Erecoil, drawn from
+PErecoil_NR.sample(n, rng) or PErecoil_ER.sample(n, rng) -- an
+erecoil_fit.PErecoilFit (e.g. the library's own CF252_BIEXPONENTIAL_NR/_ER
+closed-form biexponentials) or an erecoil_table.PErecoilTable, required, no
+implicit default (adr/0011). Erecoil then produces a Fano-broadened number
+of e/h pairs N, which in turn sets the phonon energy Ep (recoil +
+Neganov-Luke) and charge energy Eq (N * eps), each further smeared by its
+own detector resolution:
 
-    Erecoil ~ PErecoil_NR or PErecoil_ER        (biexponential true-recoil-energy spectrum)
+    Erecoil ~ PErecoil_NR or PErecoil_ER        (required true-recoil-energy spectrum)
     N  | Erecoil ~ TruncNormal     (Fano-factor fluctuation, truncated at N >= 0)
     Ep | Erecoil, N ~ Normal       (phonon detector: Neganov-Luke + thermal)
     Eq | N ~ Normal           (charge detector)
@@ -91,13 +92,6 @@ import Ppq_py as ppq
 __all__ = ["generate_events"]
 
 
-def _sample_biexponential(n, rng, *, mix_frac, scale_fast, scale_slow):
-    """n draws from a two-component exponential mixture -- the shared shape
-    of both PErecoil_NR (nuclear recoils) and PErecoil_ER (electron recoils)."""
-    is_fast = rng.random(n) < mix_frac
-    return np.where(is_fast, rng.exponential(scale_fast, n), rng.exponential(scale_slow, n))
-
-
 def _sample_N(Nbar_arr, F_arr, rng):
     """
     Sample N (number of e/h pairs) for each event from a half-normal
@@ -125,28 +119,20 @@ def _sample_N(Nbar_arr, F_arr, rng):
 
 def _generate_species_events(n_events, *, Nbar_func,
                               F0, eps, V, p0, p10, q0, q10,
-                              mix_frac, scale_fast, scale_slow,
-                              seed, p_erecoil=None):
+                              seed, p_erecoil):
     """
     Shared generator: draws Erecoil, then simulates the rest of the
-    detector chain. NR/ER differ only in Nbar_func and which spectrum
-    parameters they pass (see generate_events_NR/generate_events_ER).
+    detector chain. NR/ER differ only in Nbar_func and which PErecoil they
+    pass (see generate_events_NR/generate_events_ER).
 
-    p_erecoil : None (default) or an object with a sample(n, rng) method
-        (e.g. erecoil_table.PErecoilTable). None draws Erecoil from the
-        closed-form mix_frac/scale_fast/scale_slow biexponential; a table
-        overrides that draw with table.sample(n_events, rng) instead, and
-        mix_frac/scale_fast/scale_slow go unused (still required, for the
-        same reason F0_ER is still required when fraction_ER=0.0 -- see
-        generate_events()'s own docstring).
+    p_erecoil : an object with a sample(n, rng) method -- e.g. an
+        erecoil_fit.PErecoilFit or erecoil_table.PErecoilTable. Required,
+        no default (adr/0011): the true-recoil-energy spectrum a caller
+        simulates from is never implicit.
     """
     rng = np.random.default_rng(seed)
 
-    if p_erecoil is None:
-        Erecoil = _sample_biexponential(n_events, rng, mix_frac=mix_frac,
-                                    scale_fast=scale_fast, scale_slow=scale_slow)
-    else:
-        Erecoil = p_erecoil.sample(n_events, rng)
+    Erecoil = p_erecoil.sample(n_events, rng)
 
     Nbar = Nbar_func(Erecoil)                              # mean e/h pairs
     F_val = np.full_like(Erecoil, F0)                      # Fano factor (constant)
@@ -174,8 +160,7 @@ def generate_events_NR(n_events, *,
                         eps, V,
                         p0, p10,
                         q0, q10,
-                        mix_frac, scale_fast, scale_slow,
-                        seed, p_erecoil=None):
+                        seed, p_erecoil):
     """
     Generate (Ep, Eq) pairs distributed according to Ppq_NR -- no ROI
     cropping, no species mixing. Not exported: generate_events(fraction_ER=0.0)
@@ -185,9 +170,9 @@ def generate_events_NR(n_events, *,
     run_chisquare_test's docstring). Reach for this directly only if you
     genuinely want the uncropped full physical model.
 
-    mix_frac, scale_fast, scale_slow are PErecoil_NR's biexponential
-    true-recoil-energy spectrum parameters (see Ppq_py.py's PErecoil_NR),
-    used unless p_erecoil overrides them (see _generate_species_events).
+    p_erecoil : the true-recoil-energy spectrum to draw Erecoil from --
+    an erecoil_fit.PErecoilFit or erecoil_table.PErecoilTable, required,
+    no default (adr/0011; see generate_events()'s own docstring).
 
     Returns
     -------
@@ -198,7 +183,6 @@ def generate_events_NR(n_events, *,
     return _generate_species_events(
         n_events, Nbar_func=lambda Erecoil: ppq.Nbar_NR(Erecoil, k=k, Z=Z, eps=eps),
         F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10,
-        mix_frac=mix_frac, scale_fast=scale_fast, scale_slow=scale_slow,
         seed=seed, p_erecoil=p_erecoil)
 
 
@@ -207,8 +191,7 @@ def generate_events_ER(n_events, *,
                         eps, V,
                         p0, p10,
                         q0, q10,
-                        mix_frac, scale_fast, scale_slow,
-                        seed, p_erecoil=None):
+                        seed, p_erecoil):
     """
     Generate (Ep, Eq) pairs distributed according to Ppq_ER -- no ROI
     cropping, no species mixing. Not exported: generate_events(fraction_ER=1.0)
@@ -217,10 +200,10 @@ def generate_events_ER(n_events, *,
     why calling this directly, e.g. as a chi-square sampler_func, is a
     footgun).
 
-    Gamma / electron-recoil events have ionization yield Y = 1. mix_frac,
-    scale_fast, scale_slow are PErecoil_ER's biexponential true-recoil-energy
-    spectrum parameters (see Ppq_py.py's PErecoil_ER), used unless
-    p_erecoil overrides them (see _generate_species_events).
+    Gamma / electron-recoil events have ionization yield Y = 1. p_erecoil :
+    the true-recoil-energy spectrum to draw Erecoil from -- an
+    erecoil_fit.PErecoilFit or erecoil_table.PErecoilTable, required, no
+    default (adr/0011; see generate_events()'s own docstring).
 
     Returns
     -------
@@ -231,7 +214,6 @@ def generate_events_ER(n_events, *,
     return _generate_species_events(
         n_events, Nbar_func=lambda Erecoil: ppq.Nbar_ER(Erecoil, eps=eps),
         F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10,
-        mix_frac=mix_frac, scale_fast=scale_fast, scale_slow=scale_slow,
         seed=seed, p_erecoil=p_erecoil)
 
 
@@ -300,9 +282,7 @@ def _species_in_roi(n_target, species, seed_sequence, *,
 def generate_events(target_size, fraction_ER, seed, *,
                      ep_range, eq_range,
                      k, Z, F0_NR, F0_ER, eps, V, p0, p10, q0, q10,
-                     mix_frac_NR, scale_fast_NR, scale_slow_NR,
-                     mix_frac_ER, scale_fast_ER, scale_slow_ER,
-                     p_erecoil_NR=None, p_erecoil_ER=None,
+                     PErecoil_NR, PErecoil_ER,
                      max_retries=40):
     """
     Generate target_size (Ep, Eq) events, fraction_ER of them (in expectation)
@@ -341,17 +321,17 @@ def generate_events(target_size, fraction_ER, seed, *,
         Shared detector parameters (energy per e/h pair, bias voltage,
         phonon/charge resolution parameters) -- see Ppq_py.py's
         sigp/sigq.
-    mix_frac_NR, scale_fast_NR, scale_slow_NR : float
-        NR true-recoil-energy (PErecoil_NR) biexponential spectrum parameters,
-        used unless p_erecoil_NR overrides them.
-    mix_frac_ER, scale_fast_ER, scale_slow_ER : float
-        ER true-recoil-energy (PErecoil_ER) biexponential spectrum parameters,
-        used unless p_erecoil_ER overrides them.
-    p_erecoil_NR, p_erecoil_ER : None (default) or an erecoil_table.PErecoilTable
-        Override the closed-form biexponential Erecoil draw for that species
-        with table.sample(n, rng) instead -- for validating the simulator
-        against a tabulated PErecoil the same way Ppq_compiled/Ppq_densities
-        can evaluate the PDF against one (see python/erecoil_table.py).
+    PErecoil_NR, PErecoil_ER : an erecoil_fit.PErecoilFit or
+        erecoil_table.PErecoilTable, or None
+        The true-recoil-energy spectrum to sample each species' Erecoil
+        from (adr/0011) -- required, no default: there is no implicit
+        closed-form fallback. Pass erecoil_fit.CF252_BIEXPONENTIAL_NR/_ER
+        for the library's own Cf-252 biexponentials, or any other fit/table
+        with a sample(n, rng) method. None is allowed only for a band this
+        call doesn't actually use (fraction_ER=0.0 for PErecoil_ER,
+        fraction_ER=1.0 for PErecoil_NR) -- passing None for a band that
+        IS used raises TypeError naming the band, rather than letting a
+        later .sample() call fail with a bare AttributeError.
     max_retries : int
         Cap on retry batches per species before giving up with a warning.
 
@@ -359,10 +339,21 @@ def generate_events(target_size, fraction_ER, seed, *,
     -------
     pandas.DataFrame with columns EP, EQ, ERECOIL, N, is_ER, seed, is_bkg --
     shuffled, so downstream code doesn't need to worry about ER/NR
-    ordering. is_bkg is always False; see the module docstring.
+    ordering. is_bkg is always False; see the module docstring. df.attrs
+    holds "perecoil_identity_NR"/"perecoil_identity_ER" -- each band's
+    PErecoil_*.perecoil_identity() (None for a band not used) -- recording
+    which spectrum these events were actually simulated from (adr/0011).
     """
     if not 0.0 <= fraction_ER <= 1.0:
         raise ValueError(f"fraction_ER must be in [0, 1], got {fraction_ER}")
+    if fraction_ER > 0.0 and PErecoil_ER is None:
+        raise TypeError("PErecoil_ER=None but fraction_ER > 0.0 -- ER events are being "
+                        "generated, so PErecoil_ER must be a real spectrum (e.g. "
+                        "erecoil_fit.CF252_BIEXPONENTIAL_ER), not None")
+    if fraction_ER < 1.0 and PErecoil_NR is None:
+        raise TypeError("PErecoil_NR=None but fraction_ER < 1.0 -- NR events are being "
+                        "generated, so PErecoil_NR must be a real spectrum (e.g. "
+                        "erecoil_fit.CF252_BIEXPONENTIAL_NR), not None")
 
     ss = np.random.SeedSequence(seed)
     seed_split, seed_ER, seed_NR, seed_shuffle = ss.spawn(4)
@@ -377,14 +368,12 @@ def generate_events(target_size, fraction_ER, seed, *,
         n_ER, "ER", seed_ER, max_retries=max_retries, **roi,
         sampler=generate_events_ER,
         sampler_kwargs=dict(F0=F0_ER, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10,
-                            mix_frac=mix_frac_ER, scale_fast=scale_fast_ER, scale_slow=scale_slow_ER,
-                            p_erecoil=p_erecoil_ER))
+                            p_erecoil=PErecoil_ER))
     Ep_nr, Eq_nr, Erecoil_nr, N_nr = _species_in_roi(
         n_NR, "NR", seed_NR, max_retries=max_retries, **roi,
         sampler=generate_events_NR,
         sampler_kwargs=dict(k=k, Z=Z, F0=F0_NR, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10,
-                            mix_frac=mix_frac_NR, scale_fast=scale_fast_NR, scale_slow=scale_slow_NR,
-                            p_erecoil=p_erecoil_NR))
+                            p_erecoil=PErecoil_NR))
 
     Ep = np.concatenate([Ep_er, Ep_nr])
     Eq = np.concatenate([Eq_er, Eq_nr])
@@ -399,6 +388,8 @@ def generate_events(target_size, fraction_ER, seed, *,
     })
     df["seed"] = seed
     df["is_bkg"] = False
+    df.attrs["perecoil_identity_NR"] = None if PErecoil_NR is None else PErecoil_NR.perecoil_identity()
+    df.attrs["perecoil_identity_ER"] = None if PErecoil_ER is None else PErecoil_ER.perecoil_identity()
 
     n_ok = len(df)
     print(f"Generated {n_ok}/{target_size} events "

@@ -14,6 +14,7 @@ import numpy as np
 from scipy.stats import chi2 as chi2_dist
 import equibin
 import phonon_charge_pdf as pdf
+from phonon_charge_pdf.erecoil_fit import CF252_BIEXPONENTIAL_NR
 
 # your analysis ROI, keV -- same as "Fitting"
 ep_min, ep_max = 2.5, 350.0
@@ -31,16 +32,16 @@ FIT = dict(k=0.18, Z=32.0, F0=0.122, eps=3.0e-3, V=3.0,
 # the top-level generate_events(fraction_ER=0.0) instead, which already
 # crops to ep_range/eq_range and is deterministically pure-NR
 # (Var(Binomial(n, p)) is exactly zero at p=0 -- see that function's
-# docstring). F0_ER/mix_frac_ER/scale_fast_ER/scale_slow_ER are still
-# required (generate_events() always needs both bands' parameters) but
-# never actually used here, since zero ER events are ever generated.
+# docstring). F0_ER is still required (generate_events() always needs
+# both bands' Fano factor) but never actually used here, since zero ER
+# events are ever generated; PErecoil_ER=None is explicitly allowed for
+# exactly that case.
 def sampler_NR(n, seed=None):
     events = pdf.generate_events(
         n, fraction_ER=0.0, seed=seed, ep_range=(ep_min, ep_max), eq_range=(eq_min, eq_max),
         k=FIT["k"], Z=FIT["Z"], F0_NR=FIT["F0"], F0_ER=0.2,
         eps=FIT["eps"], V=FIT["V"], p0=FIT["p0"], p10=FIT["p10"], q0=FIT["q0"], q10=FIT["q10"],
-        mix_frac_NR=0.53693208, scale_fast_NR=6.41515782, scale_slow_NR=23.71789286,
-        mix_frac_ER=0.573211975, scale_fast_ER=0.169520023, scale_slow_ER=279.552394,
+        PErecoil_NR=CF252_BIEXPONENTIAL_NR, PErecoil_ER=None,
     )
     return events["EP"].to_numpy(), events["EQ"].to_numpy()
 

@@ -1,7 +1,7 @@
 """
 Tests for erecoil_table.PErecoilTable wired into Ppq_py.py's integration path
-(pq_given_Erecoil_NR/ER's p_erecoil argument, Ppq_inspect_NR/ER's own
-p_erecoil, and integrate_inspect's erecoil_bounds): a table covering the full
+(pq_given_Erecoil_NR/ER's PErecoil argument, Ppq_inspect_NR/ER's own
+PErecoil, and integrate_inspect's erecoil_bounds): a table covering the full
 range a point needs should reproduce the closed-form PErecoil_NR/PErecoil_ER
 result closely, and a table too narrow for the point being evaluated should
 kill the process (normgrid.fatal, adr/0017) rather than silently return a
@@ -55,8 +55,8 @@ nr_full_path = os.path.join(tmp_dir, "erecoil_table_NR_full.h5")
 write_exponential_like_fixture(nr_full_path, ppq.PErecoil_NR, erecoil_max=200.0, band="NR")
 p_nr_full = PErecoilTable.from_hdf5(nr_full_path)
 
-baseline = ppq.Ppq_inspect_NR(Ep, Eq, erecoil_step=ERECOIL_STEP, **PARAMS)["value"]
-tabulated = ppq.Ppq_inspect_NR(Ep, Eq, erecoil_step=ERECOIL_STEP, p_erecoil=p_nr_full, **PARAMS)["value"]
+baseline = ppq.Ppq_inspect_NR(Ep, Eq, erecoil_step=ERECOIL_STEP, PErecoil=ppq.PErecoil_NR, **PARAMS)["value"]
+tabulated = ppq.Ppq_inspect_NR(Ep, Eq, erecoil_step=ERECOIL_STEP, PErecoil=p_nr_full, **PARAMS)["value"]
 check("Ppq_inspect_NR with a full-range table matches the closed form",
       np.isclose(tabulated, baseline, rtol=1e-2),
       f"baseline={baseline!r} tabulated={tabulated!r}")
@@ -85,7 +85,7 @@ sys.path.insert(0, {os.path.join(REPO_ROOT, "python", "cli")!r})
 import Ppq_py as ppq
 from erecoil_table import PErecoilTable
 p_nr_narrow = PErecoilTable.from_hdf5({nr_narrow_path!r})
-ppq.Ppq_inspect_NR({Ep!r}, {Eq!r}, erecoil_step={ERECOIL_STEP!r}, p_erecoil=p_nr_narrow, **{PARAMS!r})
+ppq.Ppq_inspect_NR({Ep!r}, {Eq!r}, erecoil_step={ERECOIL_STEP!r}, PErecoil=p_nr_narrow, **{PARAMS!r})
 print("REACHED_THE_END")
 """
 
@@ -103,8 +103,8 @@ er_full_path = os.path.join(tmp_dir, "erecoil_table_ER_full.h5")
 write_exponential_like_fixture(er_full_path, ppq.PErecoil_ER, erecoil_max=2000.0, band="ER")
 p_er_full = PErecoilTable.from_hdf5(er_full_path)
 
-baseline_er = ppq.Ppq_inspect_ER(Ep, Eq, erecoil_step=ERECOIL_STEP, **ER_PARAMS)["value"]
-tabulated_er = ppq.Ppq_inspect_ER(Ep, Eq, erecoil_step=ERECOIL_STEP, p_erecoil=p_er_full, **ER_PARAMS)["value"]
+baseline_er = ppq.Ppq_inspect_ER(Ep, Eq, erecoil_step=ERECOIL_STEP, PErecoil=ppq.PErecoil_ER, **ER_PARAMS)["value"]
+tabulated_er = ppq.Ppq_inspect_ER(Ep, Eq, erecoil_step=ERECOIL_STEP, PErecoil=p_er_full, **ER_PARAMS)["value"]
 check("Ppq_inspect_ER with a full-range table matches the closed form",
       np.isclose(tabulated_er, baseline_er, rtol=1e-2),
       f"baseline={baseline_er!r} tabulated={tabulated_er!r}")
@@ -120,7 +120,7 @@ sys.path.insert(0, {os.path.join(REPO_ROOT, "python", "cli")!r})
 import Ppq_py as ppq
 from erecoil_table import PErecoilTable
 p_er_narrow = PErecoilTable.from_hdf5({er_narrow_path!r})
-ppq.Ppq_inspect_ER({Ep!r}, {Eq!r}, erecoil_step={ERECOIL_STEP!r}, p_erecoil=p_er_narrow, **{ER_PARAMS!r})
+ppq.Ppq_inspect_ER({Ep!r}, {Eq!r}, erecoil_step={ERECOIL_STEP!r}, PErecoil=p_er_narrow, **{ER_PARAMS!r})
 print("REACHED_THE_END")
 """
 

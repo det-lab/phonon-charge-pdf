@@ -279,22 +279,22 @@ def pq_given_Erecoil_NR(Erecoil, Ep, Eq,
              V,
              p0, p10,
              q0, q10,
-             p_erecoil=None):
+             PErecoil):
     """Unnormalized NR (Ep, Eq) density at one true recoil energy Erecoil (keV):
-    p_erecoil(Erecoil) (PErecoil_NR by default) times the N-integral (a fixed
-    21-point Simpson rule over a +/-5-sigma window around the Gaussian-in-N
-    peak).
+    PErecoil(Erecoil) times the N-integral (a fixed 21-point Simpson rule
+    over a +/-5-sigma window around the Gaussian-in-N peak).
 
-    p_erecoil overrides the closed-form PErecoil_NR -- pass an
-    erecoil_table.PErecoilTable (or anything else matching its Erecoil ->
-    density signature) to use a tabulated true-recoil-energy spectrum
-    instead. This function does not itself keep Erecoil inside the table's
-    range: call it through Ppq_inspect_NR (its own p_erecoil argument), which
-    clips the scan/integration windows to erecoil_range first."""
-    p_erecoil = PErecoil_NR if p_erecoil is None else p_erecoil
+    PErecoil : the true-recoil-energy spectrum, required, no default
+    (adr/0011) -- pass erecoil_fit.CF252_BIEXPONENTIAL_NR for the library's
+    own closed-form biexponential, an erecoil_table.PErecoilTable for a
+    tabulated spectrum, or anything else matching its Erecoil -> density
+    signature. This function does not itself keep Erecoil inside the
+    table's range: call it through Ppq_inspect_NR (its own PErecoil
+    argument), which clips the scan/integration windows to erecoil_range
+    first."""
     Nbar_val = Nbar_NR(Erecoil, k=k, Z=Z, eps=eps)
     return float(pq_N_integral(Erecoil, Ep, Eq, Nbar_val, F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10)
-                 * p_erecoil(Erecoil))
+                 * PErecoil(Erecoil))
 
 
 def Ppq_inspect_NR(Ep, Eq,
@@ -306,7 +306,7 @@ def Ppq_inspect_NR(Ep, Eq,
               p0, p10,
               q0, q10,
               erecoil_step,
-              p_erecoil=None):
+              PErecoil):
     """The full NR PDF value Ppq_NR(Ep, Eq), found by scanning a uniform Erecoil
     grid (step `erecoil_step`, in keV) for the Gaussian-in-N exponent's peak
     and integrating pq_given_Erecoil_NR around it with scipy.integrate.quad -- the
@@ -323,12 +323,12 @@ def Ppq_inspect_NR(Ep, Eq,
     test/python/quad_breakpoints_demo.py): a peak narrower than erecoil_step
     can fall entirely between grid points and be missed.
 
-    p_erecoil overrides the closed-form PErecoil_NR (see pq_given_Erecoil_NR).
-    When it has an erecoil_range (an erecoil_table.PErecoilTable does), this
-    function's own scan and integrate_inspect's window are both clipped to
-    it, and integrate_inspect raises normgrid.OutOfBoxError rather than
-    silently truncating if the integrand still needs more room than the
-    table's edge allows.
+    PErecoil : the true-recoil-energy spectrum, required, no default
+    (adr/0011; see pq_given_Erecoil_NR). When it has an erecoil_range (an
+    erecoil_table.PErecoilTable does), this function's own scan and
+    integrate_inspect's window are both clipped to it, and integrate_inspect
+    raises normgrid.OutOfBoxError rather than silently truncating if the
+    integrand still needs more room than the table's edge allows.
 
     Returns a dict:
       value, value_err : the PDF value and its quadrature error.
@@ -347,14 +347,13 @@ def Ppq_inspect_NR(Ep, Eq,
     if F0 == 0:
         raise ValueError("Fano factor F(Erecoil) = F0 is zero for all Erecoil")
 
-    p_erecoil = PErecoil_NR if p_erecoil is None else p_erecoil
-    erecoil_bounds = getattr(p_erecoil, "erecoil_range", None)
+    erecoil_bounds = getattr(PErecoil, "erecoil_range", None)
 
     # find Erecoil_max
     f = lambda erecoil,ep,eq: -1*N_exponent(erecoil,ep,eq,k=k,Z=Z,F0=F0,eps=eps,V=V,p0=p0,p10=p10,q0=q0,q10=q10,is_ER=False)
 
     # Deliberately NOT clipped to erecoil_bounds: this scan never calls
-    # p_erecoil (N_exponent alone), and the bounds check right after locating
+    # PErecoil (N_exponent alone), and the bounds check right after locating
     # Erecoil_peak below needs that peak's true, unclamped location to tell
     # whether the table actually reaches it.
     maxx = max(Ep, Eq) + 5
@@ -388,7 +387,7 @@ def Ppq_inspect_NR(Ep, Eq,
     valid_idx = np.flatnonzero(valid)
     Erecoil_peak = erecoil_arr[valid_idx[np.argmin(f_arr[valid_idx])]]
     if erecoil_bounds is not None:
-        # This scan never calls p_erecoil (it locates the resolution-driven
+        # This scan never calls PErecoil (it locates the resolution-driven
         # peak of N_exponent alone, independent of the recoil spectrum), so
         # it cannot raise on its own -- but if *that* peak sits outside the
         # table's range, this (Ep, Eq) point's dominant contribution is
@@ -409,7 +408,7 @@ def Ppq_inspect_NR(Ep, Eq,
                 axis="Erecoil", value=Erecoil_peak, box=(lo, hi), query={"Ep": Ep, "Eq": Eq}))
         Erecoil_peak = min(max(Erecoil_peak, lo), hi)
 
-    g = lambda erecoil, ep, eq: pq_given_Erecoil_NR(erecoil, ep, eq, k=k, Z=Z, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10, p_erecoil=p_erecoil)
+    g = lambda erecoil, ep, eq: pq_given_Erecoil_NR(erecoil, ep, eq, k=k, Z=Z, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10, PErecoil=PErecoil)
 
     return integrate_inspect(g, Ep, Eq, Erecoil_peak, erecoil_step, erecoil_bounds=erecoil_bounds)
 
@@ -421,16 +420,15 @@ def pq_given_Erecoil_ER(Erecoil, Ep, Eq,
              V,
              p0, p10,
              q0, q10,
-             p_erecoil=None):
+             PErecoil):
     """Unnormalized ER (Ep, Eq) density at one true recoil energy Erecoil (keV):
-    p_erecoil(Erecoil) (PErecoil_ER by default) times the N-integral (a fixed
-    21-point Simpson rule over a +/-5-sigma window around the Gaussian-in-N
-    peak), with the electron-recoil yield Y=1 (see pq_given_Erecoil_NR for
-    the analogous NR calculation, including what p_erecoil overrides)."""
-    p_erecoil = PErecoil_ER if p_erecoil is None else p_erecoil
+    PErecoil(Erecoil) times the N-integral (a fixed 21-point Simpson rule
+    over a +/-5-sigma window around the Gaussian-in-N peak), with the
+    electron-recoil yield Y=1 (see pq_given_Erecoil_NR for the analogous
+    NR calculation, including what PErecoil is for)."""
     Nbar_val = Nbar_ER(Erecoil, eps=eps)
     return float(pq_N_integral(Erecoil, Ep, Eq, Nbar_val, F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10)
-                 * p_erecoil(Erecoil))
+                 * PErecoil(Erecoil))
 
 
 def consecutive_groups(data, stepsize=1):
@@ -671,11 +669,11 @@ def Ppq_inspect_ER(Ep, Eq,
               p0, p10,
               q0, q10,
               erecoil_step,
-              p_erecoil=None):
+              PErecoil):
     """The full ER PDF value Ppq_ER(Ep, Eq) -- the ER counterpart of
     Ppq_inspect_NR (see its docstring for the method, return shape, the
-    "never use this in a fit/MCMC loop" caveat, and what p_erecoil
-    overrides). `erecoil_step` (keV) should be scanned finer than the
+    "never use this in a fit/MCMC loop" caveat, and what PErecoil
+    is for). `erecoil_step` (keV) should be scanned finer than the
     narrowest expected peak: ER peaks can be as narrow as the zero-energy
     ionization resolution q0 (~0.06 keV for typical CDMS parameters), so
     e.g. erecoil_step=0.005 is finer than the 0.01 keV grid the Fortran
@@ -685,10 +683,9 @@ def Ppq_inspect_ER(Ep, Eq,
     if F0 == 0:
         raise ValueError("Fano factor F(Erecoil) = F0 is zero for all Erecoil")
 
-    p_erecoil = PErecoil_ER if p_erecoil is None else p_erecoil
-    erecoil_bounds = getattr(p_erecoil, "erecoil_range", None)
+    erecoil_bounds = getattr(PErecoil, "erecoil_range", None)
 
-    g = lambda erecoil, ep, eq: pq_given_Erecoil_ER(erecoil, ep, eq, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10, p_erecoil=p_erecoil)
+    g = lambda erecoil, ep, eq: pq_given_Erecoil_ER(erecoil, ep, eq, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10, PErecoil=PErecoil)
 
     # k, Z are unused placeholders here: is_ER=True forces Y=1 in N_exponent
     f = lambda erecoil,ep,eq: -1*N_exponent(erecoil,ep,eq,k=0.0,Z=1.0,F0=F0,eps=eps,V=V,p0=p0,p10=p10,q0=q0,q10=q10,is_ER=True)
