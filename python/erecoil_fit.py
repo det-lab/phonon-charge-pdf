@@ -545,10 +545,29 @@ class PErecoilFit:
         real per-detector fit from load_fit()), rather than a second,
         independently-specified spectrum for "the same" detector/band.
 
+        Passes from_fit a grid_max tighter than valid_max when valid_max
+        is set far past where this fit's density is actually non-
+        negligible (CF252_BIEXPONENTIAL_NR/ER's erecoil_max=1e5 is the
+        case this matters for): 40 decay lengths past the longest
+        exponential term (exp(-40) ~ 4e-18), extended to cover a turn-
+        off/delta-line/bump/Gaussian-line feature's own position plus
+        several widths if one is present, since those can sit well past
+        the exponential terms' own scale -- never past valid_max itself.
+
         rng : numpy.random.Generator
         """
         from erecoil_table import PErecoilTable
-        return PErecoilTable.from_fit(self).sample(n, rng)
+        candidates = [40.0 * np.max(self.b)]
+        if self.x0_off is not None:
+            candidates.append(self.x0_off + 10.0 * self.w0_off)
+        if self.e_line is not None:
+            candidates.append(self.e_line + 10.0 * self.w_line)
+        if self.bump_amplitude is not None:
+            candidates.append(self.bump_offset + 10.0 * self.bump_decay_2)
+        if self.gauss_amplitude is not None:
+            candidates.append(self.gauss_mu + 10.0 * self.gauss_sigma)
+        grid_max = max(candidates)
+        return PErecoilTable.from_fit(self, grid_max=grid_max).sample(n, rng)
 
     @property
     def fortran_params(self):
