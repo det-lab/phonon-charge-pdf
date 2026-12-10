@@ -218,6 +218,7 @@ class Ppq_compiled:
             self._density_pool = ThreadPoolExecutor(max_workers=self.n_workers)
         self.Ppq_table_NR = self._load_table(Ppq_table_NR, "NR")
         self.Ppq_table_ER = self._load_table(Ppq_table_ER, "ER")
+        self._check_windows((self.ep_min, self.ep_max), (self.eq_min, self.eq_max), prior_bounds)
         self.PErecoil_fit_NR, self.nr_table_handle = _load_erecoil_fit(PErecoil_fit_NR, "NR")
         self.PErecoil_fit_ER, self.er_table_handle = _load_erecoil_fit(PErecoil_fit_ER, "ER")
         self._check_perecoil("NR", self.Ppq_table_NR, self.PErecoil_fit_NR)
@@ -399,12 +400,46 @@ class Ppq_compiled:
             table = normgrid.NormInterpolator.from_hdf5(table)
         if table.band != band:
             raise ValueError(f"table is for the {table.band} band, expected {band}")
-        ep_range, eq_range = (self.ep_min, self.ep_max), (self.eq_min, self.eq_max)
-        if (not np.allclose(table.ep_range, ep_range, rtol=0, atol=1e-12)
-                or not np.allclose(table.eq_range, eq_range, rtol=0, atol=1e-12)):
-            raise ValueError(f"table was built for ep_range={table.ep_range}, eq_range={table.eq_range}, "
-                             f"not ep_range={ep_range}, eq_range={eq_range}")
         return table
+
+    def _check_windows(self, ep_range, eq_range, prior_bounds):
+        """Raise one WindowMismatchError listing every table (NR, ER) built
+        for a different fit window than requested, not just the first --
+        otherwise the user fixes NR, reruns, and only then learns ER was
+        wrong too. Folds prior_bounds into each table's own rebuild hint
+        when given, so one rebuild command covers both the window and the
+        prior for that band."""
+        sys.path.insert(0, _CLI_DIR)
+        import normgrid
+        bad = [(band, t) for band, t in (("NR", self.Ppq_table_NR), ("ER", self.Ppq_table_ER))
+               if t is not None and not t.window_matches(ep_range, eq_range)]
+        if not bad:
+            return
+
+        def need_for(band, t):
+            if prior_bounds is None:
+                return None
+            try:
+                return t.required_box(self._band_view(prior_bounds, band))
+            except Exception:
+                return None
+
+        if len(bad) == 1:
+            band, t = bad[0]
+            t.check_window(ep_range, eq_range, need=need_for(band, t))
+            return
+        lines = []
+        for band, t in bad:
+            cmd = t.rebuild_command(need_for(band, t), ep_range=ep_range, eq_range=eq_range)
+            lines.append(f"{band} table {t.source or '(in memory)'}:\n"
+                         f"    table:     ep_range={tuple(t.ep_range)}, eq_range={tuple(t.eq_range)}\n"
+                         f"    requested: ep_range={tuple(ep_range)}, eq_range={tuple(eq_range)}\n"
+                         f"    rebuild: {cmd}")
+        msg = (f"{len(bad)} tables were built for a different fit window than requested:\n  "
+              + "\n  ".join(lines))
+        _, t0 = bad[0]
+        raise normgrid.WindowMismatchError(msg, table_window=(tuple(t0.ep_range), tuple(t0.eq_range)),
+                                           requested_window=(tuple(ep_range), tuple(eq_range)), source=t0.source)
 
     def _quadrature_tolerances(self):
         if self.norm_epsrel is None or self.norm_epsabs is None:
