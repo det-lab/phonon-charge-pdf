@@ -537,31 +537,64 @@ class PErecoilFit:
 
     def sample(self, n, rng):
         """n draws of Erecoil from this fit's own normalized density
-        (adr/0011): delegates to erecoil_table.PErecoilTable.from_fit(self)
-        -- no separate sampling math, so a sampled draw always matches
-        what __call__/fortran_params already say this fit's density is.
-        Lets generate_events() take the exact same PErecoilFit object
-        Ppq_compiled registers (e.g. CF252_BIEXPONENTIAL_NR/ER below, or a
-        real per-detector fit from load_fit()), rather than a second,
-        independently-specified spectrum for "the same" detector/band.
+        (adr/0011) -- no separate sampling math for the continuum part
+        (delegates to erecoil_table.PErecoilTable.from_fit(self)), so a
+        sampled continuum draw always matches what __call__/fortran_params
+        already say this fit's density is. Lets generate_events() take the
+        exact same PErecoilFit object Ppq_compiled registers (e.g.
+        CF252_BIEXPONENTIAL_NR/ER below, or a real per-detector fit from
+        load_fit()), rather than a second, independently-specified spectrum
+        for "the same" detector/band.
+
+        e_line/w_line (adr/0018) is handled separately, not through
+        PErecoilTable.from_fit at all: a Dirac delta has no pointwise
+        density value, so __call__ (which from_fit evaluates on a grid to
+        build its sampling table) never includes it -- see __call__'s own
+        _raw_density call. Previously this meant sample() silently dropped
+        the line's entire probability mass (issue #70): the Ppq_compiled
+        likelihood side integrates e_line/w_line correctly (its own
+        dedicated delta handling), but generate_events's simulated data
+        had no line in it at all. Fixed here by drawing which component
+        each of the n events comes from first (Binomial(n, w_line) --
+        w_line is already this fit's own normalized line probability, per
+        __init__'s own docstring), returning exactly e_line for the line's
+        share and delegating only the continuum's share to
+        PErecoilTable.from_fit, then interleaving the two so nothing
+        downstream sees an ordering artifact from how they were drawn.
+
+        rng : numpy.random.Generator
+        """
+        if self.e_line is None:
+            return self._sample_continuum(n, rng)
+        n_line = rng.binomial(n, self.w_line)
+        n_continuum = n - n_line
+        continuum = (self._sample_continuum(n_continuum, rng) if n_continuum > 0
+                    else np.array([], dtype=np.float64))
+        draws = np.concatenate([np.full(n_line, self.e_line), continuum])
+        rng.shuffle(draws)
+        return draws
+
+    def _sample_continuum(self, n, rng):
+        """The non-delta part of sample() above: n draws from this fit's
+        own a/b/C/turn-off/bump/Gaussian-line terms (whatever's present),
+        via erecoil_table.PErecoilTable.from_fit(self). Never called with
+        e_line/w_line in mind -- the delta is handled by sample() itself,
+        not here.
 
         Passes from_fit a grid_max tighter than valid_max when valid_max
         is set far past where this fit's density is actually non-
         negligible (CF252_BIEXPONENTIAL_NR/ER's erecoil_max=1e5 is the
         case this matters for): 40 decay lengths past the longest
-        exponential term (exp(-40) ~ 4e-18), extended to cover a turn-
-        off/delta-line/bump/Gaussian-line feature's own position plus
-        several widths if one is present, since those can sit well past
-        the exponential terms' own scale -- never past valid_max itself.
-
-        rng : numpy.random.Generator
-        """
+        exponential term (exp(-40) ~ 4e-18, 0.0 if no exponential term is
+        present -- a=[]/b=[] is allowed, e.g. a pure flat-background-plus-
+        delta-line fit), extended to cover a turn-off/bump/Gaussian-line
+        feature's own position plus several widths if one is present,
+        since those can sit well past the exponential terms' own scale --
+        never past valid_max itself."""
         from erecoil_table import PErecoilTable
-        candidates = [40.0 * np.max(self.b)]
+        candidates = [40.0 * np.max(self.b) if self.b.size > 0 else 0.0]
         if self.x0_off is not None:
             candidates.append(self.x0_off + 10.0 * self.w0_off)
-        if self.e_line is not None:
-            candidates.append(self.e_line + 10.0 * self.w_line)
         if self.bump_amplitude is not None:
             candidates.append(self.bump_offset + 10.0 * self.bump_decay_2)
         if self.gauss_amplitude is not None:
