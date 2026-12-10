@@ -207,7 +207,7 @@ source tag>.json`, e.g. the 28 real Cf-252/Ba-133 ER refits from
 one name resolves to a real `PErecoilFit`, usable unchanged for
 `--perecoil-fit-json`'s same integration path (`.fortran_params`) or, via
 `erecoil_table.PErecoilTable.from_fit(fit)`, for sampling
-(`event_generator.py`'s `p_erecoil_NR`/`p_erecoil_ER`) -- see
+(`event_generator.py`'s `PErecoil_NR`/`PErecoil_ER`) -- see
 `adr/0021-perecoil-fit-registry-and-loader.md`.
 
 ## Fits and MCMC with the tables

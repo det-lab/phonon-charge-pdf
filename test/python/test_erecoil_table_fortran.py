@@ -11,7 +11,7 @@ The fit is an explicit table_handle argument of every real evaluation
 call, not ambient global state: PErecoil_NR/ER themselves stay
 closed-form-only, so this cross-checks the real compute path (Ppq_NR/ER, via
 make_Ppq_densities_NR/ER) against Ppq_py.py's slow, independent
-Ppq_inspect_NR/ER(p_erecoil=...) reference instead of probing PErecoil_NR
+Ppq_inspect_NR/ER(PErecoil=...) reference instead of probing PErecoil_NR
 directly.
 
 A fit has no erecoil_range to validate (unlike the table this used to be:
@@ -95,18 +95,18 @@ ERECOIL_STEP = 0.05
 # ---- table_handle=0 (closed form) matches Ppq_py's own closed form ----
 
 for e_p, e_q in [(30.0, 10.0), (100.0, 40.0)]:
-    want = ppq.Ppq_inspect_NR(e_p, e_q, erecoil_step=ERECOIL_STEP, **PARAMS)["value"]
+    want = ppq.Ppq_inspect_NR(e_p, e_q, erecoil_step=ERECOIL_STEP, PErecoil=ppq.PErecoil_NR, **PARAMS)["value"]
     got = density_NR_at(e_p, e_q, table_handle=0, **PARAMS)
     check(f"Ppq_NR (table_handle=0) matches Ppq_py at (Ep,Eq)=({e_p},{e_q})",
           np.isclose(got, want, rtol=1e-2), f"got={got!r} want={want!r}")
 
-want_er = ppq.Ppq_inspect_ER(Ep, Eq, erecoil_step=ERECOIL_STEP, **ER_PARAMS)["value"]
+want_er = ppq.Ppq_inspect_ER(Ep, Eq, erecoil_step=ERECOIL_STEP, PErecoil=ppq.PErecoil_ER, **ER_PARAMS)["value"]
 got_er = density_ER_at(Ep, Eq, table_handle=0, **ER_PARAMS)
 check("Ppq_ER (table_handle=0) matches Ppq_py",
       np.isclose(got_er, want_er, rtol=1e-2), f"got={got_er!r} want={want_er!r}")
 
 # ---- registering a fit and passing its handle reproduces Ppq_py's own
-# Ppq_inspect_NR/ER(p_erecoil=<that fit>) reference ----
+# Ppq_inspect_NR/ER(PErecoil=<that fit>) reference ----
 # Deliberately different decay constants from the closed form's own
 # (PNb=6.42, PNd=23.72 / PGb=0.17, PGd=279.55), so this genuinely
 # exercises a distinct registered fit, not a coincidentally-identical one.
@@ -115,25 +115,26 @@ fit_nr = PErecoilFit([0.5, 0.5], [8.0, 25.0], 0.0, erecoil_max=400.0, detector="
 handle_nr = PErecoil_fit_register(*fit_nr.fortran_params)
 check("PErecoil_fit_register returns a positive handle", handle_nr > 0)
 
-want_fit = ppq.Ppq_inspect_NR(Ep, Eq, erecoil_step=ERECOIL_STEP, p_erecoil=fit_nr, **PARAMS)["value"]
+want_fit = ppq.Ppq_inspect_NR(Ep, Eq, erecoil_step=ERECOIL_STEP, PErecoil=fit_nr, **PARAMS)["value"]
 got_fit = density_NR_at(Ep, Eq, table_handle=handle_nr, **PARAMS)
-check("Ppq_NR with a registered NR fit matches Ppq_py's Ppq_inspect_NR(p_erecoil=...)",
+check("Ppq_NR with a registered NR fit matches Ppq_py's Ppq_inspect_NR(PErecoil=...)",
       np.isclose(got_fit, want_fit, rtol=1e-2), f"got={got_fit!r} want={want_fit!r}")
 
 # table_handle=0 at the same (Ep, Eq) is unaffected by the registration above
 # (registration is append-only, never ambient -- see adr/0003)
 got_closed_again = density_NR_at(Ep, Eq, table_handle=0, **PARAMS)
 check("table_handle=0 still gives the closed form after a fit is registered",
-      np.isclose(got_closed_again, ppq.Ppq_inspect_NR(Ep, Eq, erecoil_step=ERECOIL_STEP, **PARAMS)["value"],
+      np.isclose(got_closed_again, ppq.Ppq_inspect_NR(Ep, Eq, erecoil_step=ERECOIL_STEP,
+                                                      PErecoil=ppq.PErecoil_NR, **PARAMS)["value"],
                  rtol=1e-2))
 
 fit_er = PErecoilFit([0.6, 0.4], [0.3, 400.0], 0.0, erecoil_max=2000.0, detector="TEST", band="ER")
 handle_er = PErecoil_fit_register(*fit_er.fortran_params)
 check("PErecoil_fit_register (ER) returns a positive, distinct handle", handle_er > 0 and handle_er != handle_nr)
 
-want_fit_er = ppq.Ppq_inspect_ER(Ep, Eq, erecoil_step=ERECOIL_STEP, p_erecoil=fit_er, **ER_PARAMS)["value"]
+want_fit_er = ppq.Ppq_inspect_ER(Ep, Eq, erecoil_step=ERECOIL_STEP, PErecoil=fit_er, **ER_PARAMS)["value"]
 got_fit_er = density_ER_at(Ep, Eq, table_handle=handle_er, **ER_PARAMS)
-check("Ppq_ER with a registered ER fit matches Ppq_py's Ppq_inspect_ER(p_erecoil=...)",
+check("Ppq_ER with a registered ER fit matches Ppq_py's Ppq_inspect_ER(PErecoil=...)",
       np.isclose(got_fit_er, want_fit_er, rtol=1e-2), f"got={got_fit_er!r} want={want_fit_er!r}")
 
 # ---- two different NR fits, evaluated interleaved, never interfere --
@@ -142,8 +143,8 @@ check("Ppq_ER with a registered ER fit matches Ppq_py's Ppq_inspect_ER(p_erecoil
 fit_nr_b = PErecoilFit([0.3, 0.7], [15.0, 60.0], 0.0, erecoil_max=350.0, detector="TEST", band="NR")
 handle_nr_b = PErecoil_fit_register(*fit_nr_b.fortran_params)
 
-want_a = ppq.Ppq_inspect_NR(Ep, Eq, erecoil_step=ERECOIL_STEP, p_erecoil=fit_nr, **PARAMS)["value"]
-want_b = ppq.Ppq_inspect_NR(Ep, Eq, erecoil_step=ERECOIL_STEP, p_erecoil=fit_nr_b, **PARAMS)["value"]
+want_a = ppq.Ppq_inspect_NR(Ep, Eq, erecoil_step=ERECOIL_STEP, PErecoil=fit_nr, **PARAMS)["value"]
+want_b = ppq.Ppq_inspect_NR(Ep, Eq, erecoil_step=ERECOIL_STEP, PErecoil=fit_nr_b, **PARAMS)["value"]
 results = [
     density_NR_at(Ep, Eq, table_handle=handle_nr, **PARAMS),
     density_NR_at(Ep, Eq, table_handle=handle_nr_b, **PARAMS),
@@ -164,7 +165,7 @@ check("fit B's two interleaved evaluations are identical to each other",
 # PErecoil_turnon_fit_register into it), and eval_fit's erf-windowed
 # branch, cross-checked the same way as the plain family above against
 # Ppq_py's own reference (which needs no changes -- it already takes any
-# callable p_erecoil, PErecoilFit included) ----
+# callable PErecoil, PErecoilFit included) ----
 
 fit_turnon = PErecoilFit([0.5, 0.5], [8.0, 25.0], 0.0, erecoil_max=400.0, detector="TEST", band="NR",
                          family="turnon_times_sum_of_exponentials_plus_const", x_on=6.0, w_on=3.0)
@@ -172,9 +173,9 @@ handle_turnon = PErecoil_fit_register(*fit_turnon.fortran_params)
 check("PErecoil_fit_register (turnon) returns a positive, distinct handle",
       handle_turnon > 0 and handle_turnon not in (handle_nr, handle_er))
 
-want_turnon = ppq.Ppq_inspect_NR(Ep, Eq, erecoil_step=ERECOIL_STEP, p_erecoil=fit_turnon, **PARAMS)["value"]
+want_turnon = ppq.Ppq_inspect_NR(Ep, Eq, erecoil_step=ERECOIL_STEP, PErecoil=fit_turnon, **PARAMS)["value"]
 got_turnon = density_NR_at(Ep, Eq, table_handle=handle_turnon, **PARAMS)
-check("Ppq_NR with a registered turnon fit matches Ppq_py's Ppq_inspect_NR(p_erecoil=...)",
+check("Ppq_NR with a registered turnon fit matches Ppq_py's Ppq_inspect_NR(PErecoil=...)",
       np.isclose(got_turnon, want_turnon, rtol=1e-2), f"got={got_turnon!r} want={want_turnon!r}")
 
 # the plain family's own handle (registered earlier) is unaffected by a
@@ -191,7 +192,7 @@ check("the plain fit's handle still matches its own reference after a turnon fit
 fit_turnon_b = PErecoilFit([0.3, 0.7], [15.0, 60.0], 0.0, erecoil_max=350.0, detector="TEST", band="NR",
                            family="turnon_times_sum_of_exponentials_plus_const", x_on=10.0, w_on=5.0)
 handle_turnon_b = PErecoil_fit_register(*fit_turnon_b.fortran_params)
-want_turnon_b = ppq.Ppq_inspect_NR(Ep, Eq, erecoil_step=ERECOIL_STEP, p_erecoil=fit_turnon_b,
+want_turnon_b = ppq.Ppq_inspect_NR(Ep, Eq, erecoil_step=ERECOIL_STEP, PErecoil=fit_turnon_b,
                                    **PARAMS)["value"]
 results_turnon = [
     density_NR_at(Ep, Eq, table_handle=handle_turnon, **PARAMS),
@@ -218,7 +219,7 @@ handle_narrow = PErecoil_fit_register(*fit_narrow.fortran_params)
 # just the single nominal point, so the margin needs real room -- not just
 # Ep_in/Eq_in themselves clear of valid_max, but that whole scan window too.)
 Ep_in, Eq_in = 5.0, 2.0
-want_in = ppq.Ppq_inspect_NR(Ep_in, Eq_in, erecoil_step=ERECOIL_STEP, p_erecoil=fit_narrow, **PARAMS)["value"]
+want_in = ppq.Ppq_inspect_NR(Ep_in, Eq_in, erecoil_step=ERECOIL_STEP, PErecoil=fit_narrow, **PARAMS)["value"]
 got_in = density_NR_at(Ep_in, Eq_in, table_handle=handle_narrow, **PARAMS)
 check("narrow valid_max: a query whose true Erecoil is well inside it matches the reference",
       np.isclose(got_in, want_in, rtol=1e-2), f"got={got_in!r} want={want_in!r}")
@@ -293,7 +294,7 @@ check("narrow valid_max: a query whose true Erecoil is well inside it does not c
 fit_wide = PErecoilFit([0.5, 0.5], [8.0, 25.0], 0.0, erecoil_max=2000.0,
                        detector="TEST", band="NR")
 handle_wide = PErecoil_fit_register(*fit_wide.fortran_params)
-want_unrestricted = ppq.Ppq_inspect_NR(100.0, 40.0, erecoil_step=ERECOIL_STEP, p_erecoil=fit_wide,
+want_unrestricted = ppq.Ppq_inspect_NR(100.0, 40.0, erecoil_step=ERECOIL_STEP, PErecoil=fit_wide,
                                        **PARAMS)["value"]
 got_unrestricted = density_NR_at(100.0, 40.0, table_handle=handle_wide, **PARAMS)
 check("the same (Ep, Eq) point is fine on a handle with no valid_max restriction",
@@ -305,7 +306,7 @@ check("the same (Ep, Eq) point is fine on a handle with no valid_max restriction
 # evaluated directly at e_line -- not through Ppq_inspect_NR's own
 # Erecoil-integration machinery, which a delta deliberately bypasses.
 # continuous_only wraps fit_delta's own already-normalized a/b/C/x0_off/
-# w0_off as a plain p_erecoil callable, so Ppq_inspect_NR's own window-
+# w0_off as a plain PErecoil callable, so Ppq_inspect_NR's own window-
 # search handles the continuous part exactly as it would for any other
 # fit; the delta's own contribution is added on top by hand, the same
 # additive way integrate_Ppq does in Fortran ----
@@ -326,7 +327,7 @@ def continuous_only(erecoil):
 
 
 def delta_reference_NR(ep, eq):
-    continuous = ppq.Ppq_inspect_NR(ep, eq, erecoil_step=ERECOIL_STEP, p_erecoil=continuous_only,
+    continuous = ppq.Ppq_inspect_NR(ep, eq, erecoil_step=ERECOIL_STEP, PErecoil=continuous_only,
                                     **PARAMS)["value"]
     nbar = Nbar_NR(fit_delta.e_line, k=PARAMS["k"], Z=PARAMS["Z"], eps=PARAMS["eps"])
     line_contrib = fit_delta.w_line * pq_N_integral(
@@ -351,7 +352,7 @@ check("the plain fit's handle still matches its own reference after a delta fit 
 
 # ---- an erf-windowed "bump" (adr/0019): unlike the delta above, this is
 # a genuinely continuous term, run through the ordinary quadrature
-# machinery -- passed directly as p_erecoil (no manual addition needed).
+# machinery -- passed directly as PErecoil (no manual addition needed).
 # The real question this cross-check answers (adr/0019's own empirical
 # verification, mirroring adr/0018's delta region-integral measurement):
 # does locate_modes's existing generic scan+Newton-refine actually find
@@ -376,10 +377,10 @@ _Eq0_bump = _y0_bump * _erecoil_bump_center
 _Ep0_bump = _erecoil_bump_center * (1.0 + _y0_bump * PARAMS["V"] / (1000.0 * PARAMS["eps"]))
 
 for ep_b, eq_b in [(_Ep0_bump, _Eq0_bump), (Ep, Eq)]:
-    want_bump = ppq.Ppq_inspect_NR(ep_b, eq_b, erecoil_step=ERECOIL_STEP, p_erecoil=fit_bump_nr,
+    want_bump = ppq.Ppq_inspect_NR(ep_b, eq_b, erecoil_step=ERECOIL_STEP, PErecoil=fit_bump_nr,
                                    **PARAMS)["value"]
     got_bump = density_NR_at(ep_b, eq_b, table_handle=handle_bump, **PARAMS)
-    check(f"Ppq_NR with a registered bump fit matches Ppq_py's Ppq_inspect_NR(p_erecoil=...) "
+    check(f"Ppq_NR with a registered bump fit matches Ppq_py's Ppq_inspect_NR(PErecoil=...) "
          f"at (Ep,Eq)=({ep_b:.3f},{eq_b:.3f})",
           np.isclose(got_bump, want_bump, rtol=1e-2), f"got={got_bump!r} want={want_bump!r}")
 
@@ -409,10 +410,10 @@ _Eq0_gauss = fit_gauss_er.gauss_mu
 _Ep0_gauss = fit_gauss_er.gauss_mu * (1.0 + ER_PARAMS["V"] / (1000.0 * ER_PARAMS["eps"]))
 
 for ep_g, eq_g in [(_Ep0_gauss, _Eq0_gauss), (Ep, Eq)]:
-    want_gauss = ppq.Ppq_inspect_ER(ep_g, eq_g, erecoil_step=ERECOIL_STEP, p_erecoil=fit_gauss_er,
+    want_gauss = ppq.Ppq_inspect_ER(ep_g, eq_g, erecoil_step=ERECOIL_STEP, PErecoil=fit_gauss_er,
                                     **ER_PARAMS)["value"]
     got_gauss = density_ER_at(ep_g, eq_g, table_handle=handle_gauss, **ER_PARAMS)
-    check(f"Ppq_ER with a registered gauss-line fit matches Ppq_py's Ppq_inspect_ER(p_erecoil=...) "
+    check(f"Ppq_ER with a registered gauss-line fit matches Ppq_py's Ppq_inspect_ER(PErecoil=...) "
          f"at (Ep,Eq)=({ep_g:.3f},{eq_g:.3f})",
           np.isclose(got_gauss, want_gauss, rtol=1e-2), f"got={got_gauss!r} want={want_gauss!r}")
 
@@ -440,7 +441,7 @@ fit_pdf = Ppq_compiled(EP_RANGE, EQ_RANGE, ep_data, eq_data,
 check("Ppq_compiled accepts a PErecoil fit",
       fit_pdf.PErecoil_fit_NR is not None and fit_pdf.nr_table_handle > 0)
 want_compiled = ppq.Ppq_inspect_NR(float(ep_data[0]), float(eq_data[0]), erecoil_step=ERECOIL_STEP,
-                                   p_erecoil=fit_pdf.PErecoil_fit_NR, **PARAMS)["value"]
+                                   PErecoil=fit_pdf.PErecoil_fit_NR, **PARAMS)["value"]
 got_compiled = float(fit_pdf._Ppq_densities_NR(**PARAMS)[0])
 check("Ppq_compiled's own density call reads from the fit it just registered",
       np.isclose(got_compiled, want_compiled, rtol=1e-2), f"got={got_compiled!r} want={want_compiled!r}")

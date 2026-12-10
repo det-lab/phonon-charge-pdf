@@ -27,13 +27,14 @@ time).
 Validated against Ppq_py.PErecoil_NR/PErecoil_ER (see
 test/python/test_erecoil_table.py). Used in two places: pq_given_Erecoil_NR/ER
 and Ppq_inspect_NR/ER (Ppq_py.py, the pure-Python reference implementation)
-take a p_erecoil argument (a PErecoilTable overrides the closed-form
-default, with the scan/integration windows clipped to erecoil_range first --
-see those functions' own docstrings), and event_generator.generate_events()
-takes p_erecoil_NR/p_erecoil_ER (a PErecoilTable overrides the closed-form
-biexponential Erecoil draw via this module's own sample() method, below) --
-the same simulated-events path erecoil_fit.check_fit_against_events compares
-a fit's own shape against, real events or a synthetic draw from here alike.
+take a required PErecoil argument (adr/0011 -- a PErecoilTable or
+erecoil_fit.PErecoilFit, with a table's scan/integration windows clipped to
+erecoil_range first -- see those functions' own docstrings), and
+event_generator.generate_events() takes required PErecoil_NR/PErecoil_ER
+(a PErecoilTable samples via this module's own sample() method, below; a
+PErecoilFit via its own sample(), which delegates here) -- the same
+simulated-events path erecoil_fit.check_fit_against_events compares a fit's
+own shape against, real events or a synthetic draw from here alike.
 """
 
 import os
@@ -179,29 +180,101 @@ class PErecoilTable:
                    source_file=source_file, provenance=provenance, source=str(path))
 
     @classmethod
-    def from_fit(cls, fit, n_grid=2000):
+    def from_fit(cls, fit, n_grid=2000, *, grid_max=None):
         """Build a PErecoilTable by evaluating a PErecoilFit (erecoil_fit.py,
-        typically loaded via erecoil_fit.load_fit) on a fine grid over its
-        own [valid_min, valid_max] -- the exact same trusted region the
-        fit itself already enforces on direct calls (OutOfBoxError
-        outside it). Lets event_generator.py's sampling draw from the
-        identical registered coefficients the Fortran integration path
-        uses (fit.fortran_params), rather than a second, independently-
-        specified source for "the same" detector/band.
+        typically loaded via erecoil_fit.load_fit) on a fine grid over
+        [valid_min, grid_max] -- by default its own [valid_min, valid_max],
+        the exact same trusted region the fit itself already enforces on
+        direct calls (OutOfBoxError outside it). Lets event_generator.py's
+        sampling draw from the identical registered coefficients the
+        Fortran integration path uses (fit.fortran_params), rather than a
+        second, independently-specified source for "the same"
+        detector/band.
+
+        grid_max : override the grid's upper edge to something tighter
+        than valid_max (never looser -- the fit itself refuses a query
+        past valid_max). PErecoilFit.sample() uses this: valid_max can be
+        set far past where a fit's density is non-negligible (e.g.
+        CF252_BIEXPONENTIAL_NR/ER's erecoil_max=1e5, chosen only so the
+        *normalization* integral is accurate -- see their own
+        definition's comment), and spreading n_grid points evenly over a
+        huge, mostly-empty tail starves the region that is actually
+        populated of resolution.
+
+        Log-spaced (geometric), not linear: a sum of exponentials can mix
+        decay lengths that differ by orders of magnitude (e.g.
+        CF252_BIEXPONENTIAL_ER's 0.17 keV and 279.6 keV terms -- a 1600x
+        spread), and no single *linear* grid resolves both a sharp
+        near-zero feature and a broad tail at once. Geometric spacing
+        gives every decade of Erecoil the same share of n_grid regardless
+        of its absolute scale. valid_min itself (usually 0.0, where
+        geomspace can't start) is always included as its own first knot;
+        the geometric part starts from a small, grid_max-relative epsilon
+        rather than a fixed absolute one, so it still makes sense when
+        grid_max is tightened by orders of magnitude from valid_max.
+        (Linear spacing used to starve the populated region badly enough
+        to make the interpolant's own PCHIP slope computation divide by
+        zero across the dead stretch -- `overflow encountered in divide`
+        -- corrupting the sampled distribution right where the density
+        actually lives.)
 
         fit is duck-typed (anything with __call__, valid_min, valid_max,
         detector, band, calibration_source, source) -- this module takes
         no import-time dependency on erecoil_fit for it."""
-        grid = np.linspace(fit.valid_min, fit.valid_max, n_grid)
+        lo = fit.valid_min
+        hi = fit.valid_max if grid_max is None else min(grid_max, fit.valid_max)
+        if lo <= 0:
+            eps = hi * 1e-6
+            grid = np.concatenate(([lo], np.geomspace(eps, hi, n_grid - 1)))
+        else:
+            grid = np.geomspace(lo, hi, n_grid)
         density = fit(grid)
         return cls(grid, density, detector=fit.detector, band=fit.band,
                   calibration_source=fit.calibration_source, source=fit.source)
+
+    @classmethod
+    def from_function(cls, pdf, erecoil_grid, *, detector="", band="", calibration_source="",
+                      source=""):
+        """Build a PErecoilTable by evaluating an arbitrary Python callable
+        (any Erecoil -> density function, not necessarily a PErecoilFit) on
+        erecoil_grid -- for a spectrum shape that isn't one of
+        erecoil_fit.py's curated families (e.g. a one-off synthetic study),
+        so it's still usable anywhere a PErecoilTable is (generate_events(),
+        Ppq_py.py's PErecoil argument) -- just never the compiled
+        quadrature path (Ppq_compiled only takes a PErecoilFit, adr/0012).
+        erecoil_grid must be given explicitly (unlike from_fit, a plain
+        function has no valid_min/valid_max of its own to derive one from)
+        and should be fine enough to resolve the narrowest feature pdf has."""
+        erecoil_grid = np.asarray(erecoil_grid, dtype=float)
+        density = np.asarray([pdf(e) for e in erecoil_grid], dtype=float)
+        return cls(erecoil_grid, density, detector=detector, band=band,
+                  calibration_source=calibration_source, source=source)
 
     @property
     def erecoil_range(self):
         """(lo, hi): the table's own Erecoil range in keV -- what a caller's
         integration window must be clipped to before this is ever called."""
         return self._lo, self._hi
+
+    def perecoil_identity(self):
+        """{"kind": "table", "detector", "band", "calibration_source",
+        "source", "erecoil_range", "sha256"} -- the table analog of
+        erecoil_fit.PErecoilFit.perecoil_identity() (adr/0002's `perecoil`
+        provenance tag, extended here per adr/0011 so generate_events()
+        can record a band's spectrum identity the same way regardless of
+        whether a PErecoilFit or a PErecoilTable was passed). sha256 is
+        over the table's own knot values (erecoil, counts), the data that
+        actually defines this table's density -- not detector/band/source,
+        which are metadata, not the spectrum itself."""
+        import hashlib
+        x = self._interp.x
+        counts = self._interp(x)
+        h = hashlib.sha256()
+        h.update(np.asarray(x, dtype=np.float64).tobytes())
+        h.update(np.asarray(counts, dtype=np.float64).tobytes())
+        return {"kind": "table", "detector": self.detector, "band": self.band,
+               "calibration_source": self.calibration_source, "source": self.source,
+               "erecoil_range": self.erecoil_range, "sha256": h.hexdigest()}
 
     def sample(self, n, rng):
         """n draws of Erecoil from this table's own normalized density, by
