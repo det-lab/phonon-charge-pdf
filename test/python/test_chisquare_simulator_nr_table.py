@@ -1,31 +1,43 @@
 """
 Chi-square distribution test: NR physics simulator vs Fortran Ppq_NR -- the
-simulator samples Erecoil from a real tabulated PErecoil
-(erecoil_tables/402_NR_Cf.h5, via generate_events()'s PErecoil_NR), while
-the compiled PDF evaluates a smooth FIT (erecoil_fit.PErecoilFit) built to
-track that same table closely (see FIT_NR below) -- the table-aware sibling
-of test_chisquare_simulator_nr.py, which checks exactly the same thing for
-the closed form. A table and a fit that tracks it closely are deliberately
-different representations here (adr/0012-perecoil-handles-register-a-fit-
-not-a-table.md: the compiled quadrature path only takes a fit, not a
-table), so this is also, incidentally, a check that FIT_NR is close enough
-to TABLE_NR for the two sides to agree -- not just that each side
-independently agrees with the closed form.
+simulator samples Erecoil from a tabulated PErecoil (TABLE_NR, below, via
+generate_events()'s PErecoil_NR), while the compiled PDF evaluates a smooth
+FIT (erecoil_fit.PErecoilFit) built to track that same table closely (see
+FIT_NR below) -- the table-aware sibling of test_chisquare_simulator_nr.py,
+which checks exactly the same thing for the closed form. A table and a fit
+that tracks it closely are deliberately different representations here
+(adr/0012-perecoil-handles-register-a-fit-not-a-table.md: the compiled
+quadrature path only takes a fit, not a table), so this is also,
+incidentally, a check that FIT_NR is close enough to TABLE_NR for the two
+sides to agree -- not just that each side independently agrees with the
+closed form.
+
+TABLE_NR is synthetic, not a real detector's table: this test originally
+loaded a real one (erecoil_tables/402_NR_Cf.h5), but that directory held
+private per-detector collaboration data the project does not have
+permission to publish, and has been removed from this repository. A real
+table's own small-scale statistical roughness is exactly what this test
+needs TABLE_NR to have -- both PErecoilTable.sample()'s PCHIP/inverse-CDF
+path and the fit-vs-table comparison below are only interesting against a
+representation with real local structure, not a perfectly smooth one -- so
+TABLE_NR here is CF252_BIEXPONENTIAL_NR's own smooth shape perturbed by
+seeded, reproducible, Poisson-like multiplicative noise at each grid point
+(see TABLE_NR's construction below), standing in for that real roughness
+without using real data.
 
 The physics response parameters below (k, Z, F0, eps, V, p0, p10, q0, q10)
-are the same representative values test_chisquare_simulator_nr.py uses, not
-a fit to detector 402 specifically -- this test only needs the simulator and
-the PDF to agree with each other and with the shared table, not that
-detector 402's real response matches these numbers.
+are the same representative values test_chisquare_simulator_nr.py uses --
+this test only needs the simulator and the PDF to agree with each other and
+with the shared (synthetic) table.
 
 Observable range
 ----------------
-Much narrower than test_chisquare_simulator_nr.py's, and with a wide
-safety margin inside erecoil_tables/402_NR_Cf.h5's own range (0 to
-~207.65 keV) -- FIT_NR, unlike TABLE_NR, has no range of its own to run
-off the edge of (adr/0012), but TABLE_NR still bounds what the
-simulator (sampler_NR_table, below) can actually draw, so the region
-stays well inside it regardless:
+Much narrower than test_chisquare_simulator_nr.py's, and with a wide safety
+margin inside TABLE_NR's own range (0-300 keV, comfortably past
+CF252_BIEXPONENTIAL_NR's longest decay length) -- FIT_NR, unlike TABLE_NR,
+has no range of its own to run off the edge of (adr/0012), but TABLE_NR
+still bounds what the simulator (sampler_NR_table, below) can actually
+draw, so the region stays well inside it regardless:
 
   EP_RANGE = (3, 80) keV
   EQ_RANGE = (0.5, 30) keV
@@ -82,7 +94,7 @@ sys.path.insert(0, str(REPO_ROOT / "python" / "internal"))
 
 from event_generator import generate_events
 from erecoil_table import PErecoilTable
-from erecoil_fit import fit_sum_of_exponentials, CF252_BIEXPONENTIAL_ER
+from erecoil_fit import fit_sum_of_exponentials, CF252_BIEXPONENTIAL_NR, CF252_BIEXPONENTIAL_ER
 # Unnormalized is fine: this test only compares the PDF's *shape* against
 # simulated events (chi-square binning), not absolute probability.  For a
 # fit or MCMC, use Ppq_compiled (python/Ppq_fort.py) instead.
@@ -91,7 +103,7 @@ from goodness_of_fit import make_region_integral_NR, run_chisquare_test
 
 # ---------------------------------------------------------------------------
 # Physics parameters (from nrFanoII_paper2022/python/detector_params.txt --
-# see the module docstring for why these don't need to be detector 402's own)
+# see the module docstring for why these don't need to match TABLE_NR's own)
 # ---------------------------------------------------------------------------
 PARAMS = dict(
     k   = 0.18,
@@ -108,7 +120,23 @@ PARAMS = dict(
 EP_RANGE = (3.0,   80.0)    # keV -- phonon channel (see module docstring)
 EQ_RANGE = (0.5,   30.0)    # keV -- charge channel
 
-TABLE_NR = PErecoilTable.from_hdf5(REPO_ROOT / "erecoil_tables" / "402_NR_Cf.h5")
+# Synthetic stand-in for a real detector's table (see module docstring):
+# CF252_BIEXPONENTIAL_NR's own smooth shape, perturbed by seeded,
+# reproducible, Poisson-like multiplicative noise at each grid point --
+# real local structure for PErecoilTable.sample()'s PCHIP/inverse-CDF path
+# and the fit-vs-table comparison below to be meaningfully exercised
+# against, without using real data. 0-300 keV comfortably covers
+# EP_RANGE/EQ_RANGE above with margin past CF252_BIEXPONENTIAL_NR's
+# longest decay length (~24 keV, Ppq_py._PNd); clipped at 0 since counts
+# must be non-negative.
+_table_rng = np.random.default_rng(402)
+_table_erecoil = np.concatenate(([0.0], np.geomspace(1e-3, 300.0, 1999)))
+_table_density = CF252_BIEXPONENTIAL_NR(_table_erecoil)
+_table_counts = np.clip(
+    _table_density * (1.0 + 0.08 * _table_rng.standard_normal(_table_density.shape)), 0.0, None)
+TABLE_NR = PErecoilTable(_table_erecoil, _table_counts, detector="synthetic", band="NR",
+                         calibration_source="synthetic (seeded noise, not real data)",
+                         source="synthetic table built in test_chisquare_simulator_nr_table.py")
 
 # The compiled quadrature path takes a globally-smooth FIT, not a table
 # (adr/0012-perecoil-handles-register-a-fit-not-a-table.md: even a
@@ -118,34 +146,34 @@ TABLE_NR = PErecoilTable.from_hdf5(REPO_ROOT / "erecoil_tables" / "402_NR_Cf.h5"
 # closely enough for the simulator (sampling from TABLE_NR, below) and
 # the compiled PDF (evaluating FIT_NR) to agree on a chi-square test; a
 # statistically rigorous description of real calibration statistics is
-# erecoil_fit.fit_sum_of_exponentials' own job against the real data,
-# done for real in nrFanoII_paper2022's own investigation, not here.
-# Constant raw_n_per_bin (an arbitrary positive constant: only its
-# constancy matters) gives constant *relative* weighting, appropriate
-# across a curve spanning orders of magnitude (TABLE_NR's peak near
-# Erecoil=0 vs. its tail).
+# erecoil_fit.fit_sum_of_exponentials' own job against real data, not
+# this synthetic stand-in. Constant raw_n_per_bin (an arbitrary positive
+# constant: only its constancy matters) gives constant *relative*
+# weighting, appropriate across a curve spanning orders of magnitude
+# (TABLE_NR's peak near Erecoil=0 vs. its tail).
 _fit_erecoil = np.geomspace(1e-3, TABLE_NR.erecoil_range[1], 2000)
 _fit_density = np.array([TABLE_NR(float(e)) for e in _fit_erecoil])
 FIT_NR = fit_sum_of_exponentials(_fit_erecoil, _fit_density, np.ones_like(_fit_density),
-                                 n_terms=4, detector="402", band="NR", source=str(TABLE_NR.source))
+                                 n_terms=4, detector="synthetic", band="NR", source=str(TABLE_NR.source))
 
 # ---------------------------------------------------------------------------
 # Test parameters
 # ---------------------------------------------------------------------------
 # N_EVENTS deliberately smaller than this file's old (table vs table) 10,000:
 # FIT_NR is a globally-smooth approximation of TABLE_NR, not TABLE_NR itself
-# (adr/0012) -- it does not, and should not, chase TABLE_NR's own small-scale
-# statistical noise (checked directly: the worst disagreement, ~40% locally
-# at Erecoil~15.6 keV, sits exactly on a real Poisson dip/bump in the real
-# calibration data no sum of positive exponentials can reproduce, structurally,
-# regardless of term count or fit tightness -- not a fitting shortfall).
-# Averaged over a bin instead of at one point this is a ~3% mean density
-# difference, which 10,000-event statistics are easily powerful enough to
-# resolve as a chi-square excess that has nothing to do with the Fortran
-# wiring this test exists to check. 2,000 keeps that expected, small,
-# structural difference sub-dominant while remaining powerful enough to
-# catch a real wiring bug (a wrong handle, band mix-up, sign error, etc.
-# would fail this test at any reasonable N_EVENTS).
+# (adr/0012) -- it does not, and should not, chase TABLE_NR's own injected
+# noise (checked directly against this file's fixed seed: worst local
+# disagreement ~27% out in TABLE_NR's sparse, noise-dominated tail, ~5.6%
+# mean density difference overall -- the seeded noise TABLE_NR's
+# construction above injects, not a fitting shortfall). 10,000-event
+# statistics are easily powerful enough to resolve a 5.6% systematic
+# density difference as a chi-square excess that has nothing to do with
+# the Fortran wiring this test exists to check (confirmed: PASS at
+# N_EVENTS=2,000, mean chi2 within the 15% bound below). 2,000 keeps that
+# expected, small, structural difference sub-dominant while remaining
+# powerful enough to catch a real wiring bug (a wrong handle, band
+# mix-up, sign error, etc. would fail this test at any reasonable
+# N_EVENTS).
 N_EVENTS  = 2_000
 N_THROWS  = int(sys.argv[1]) if len(sys.argv) > 1 else 1_000
 N_BINS    = int(sys.argv[2]) if len(sys.argv) > 2 else 400
@@ -255,10 +283,11 @@ print()
 # A loose mean-only bound, not ks_p > 0.05 / a tight mean bound (this file's
 # old, table-vs-itself thresholds): FIT_NR is a globally-smooth approximation
 # of TABLE_NR, not TABLE_NR itself (adr/0012), so it does NOT chase TABLE_NR's
-# own small-scale statistical noise -- checked directly, the worst
-# disagreement (~40% locally at Erecoil~15.6 keV) sits exactly on a real
-# Poisson dip/bump in the real calibration data that no sum of positive
-# exponentials can reproduce, structurally, regardless of term count or fit
+# own injected noise -- checked directly against this file's fixed seed, the
+# worst disagreement (~27% out in TABLE_NR's sparse, noise-dominated tail,
+# ~5.6% mean density difference overall) is exactly the seeded multiplicative
+# noise TABLE_NR's construction injects, which no sum of positive
+# exponentials fits exactly, structurally, regardless of term count or fit
 # tightness. That is a small, fixed, systematic difference, not
 # throw-to-throw noise, so it also skews the chi2 values' own distribution
 # shape -- which is exactly what KS is sensitive to, making ks_p a

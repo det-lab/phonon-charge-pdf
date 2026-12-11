@@ -84,10 +84,12 @@ table_events = pdf.generate_events(
 )
 ```
 
-A real detector's table loads the same way: `PErecoilTable.from_hdf5("erecoil_tables/432_NR_Cf.h5")`
+A real detector's table loads the same way: `PErecoilTable.from_hdf5("erecoil_tables/X17_NR.h5")`
 -- same `<detector>_<band>_<short source tag>.h5` naming convention `erecoil_fit.load_fit`'s
 own registry uses for fits (see the [API reference](api/index.md#phonon_charge_pdf.erecoil_table.PErecoilTable)
-for `from_hdf5`'s expected schema).
+for `from_hdf5`'s expected schema). This repo's own `erecoil_tables/` directory is not
+public -- it held real per-detector calibration data -- so there's no bundled example to
+point at directly; `PErecoilTable.from_fit` above is the one that actually runs as shown.
 
 **A table only works here, though -- not for `Ppq_compiled`.** `generate_events` samples
 directly from the table's own interpolated density (inverse-CDF, `PErecoilTable.sample`),
