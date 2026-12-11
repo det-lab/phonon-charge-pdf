@@ -236,9 +236,31 @@ def make_ridge_breakpoints_ER(*, eps, V,
                                p0, p10,
                                q0, q10,
                                erecoil_max, n_window_widths):
-    """Same as make_ridge_breakpoints_NR but for the ER band (Y = 1
+    """Build an inner_points_func for expected_counts_from_pdf, for the ER band.
+
+    Same as `make_ridge_breakpoints_NR` but for the ER band (Y = 1
     everywhere, so there's no k/Z to pass) -- see its docstring for the
-    problem this solves and the band physics/geometry."""
+    problem this solves and the band physics/geometry.
+
+    Parameters
+    ----------
+    eps, V, p0, p10, q0, q10 : float
+        Detector parameters, matching the PDF being integrated. See
+        `make_ridge_breakpoints_NR`.
+    erecoil_max : float
+        Upper end of the tabulated Erecoil range (keV); must comfortably
+        exceed the largest Ep of interest.
+    n_window_widths : float
+        Half-width of the breakpoint window in units of the local band
+        width.
+
+    Returns
+    -------
+    inner_points_func : callable
+        ``inner_points_func(ep, ymin, ymax) -> [lo, ridge, hi]``, the Eq
+        breakpoints for the inner quadrature at phonon energy ep. The
+        harness drops any that fall outside the bin's (ymin, ymax).
+    """
     return make_ridge_breakpoints_for_yield(
         lambda erecoil_tab: np.ones_like(erecoil_tab),
         eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10,

@@ -254,59 +254,70 @@ def get_threads():
 
 def make_Ppq_densities_NR(*, k, Z, F0, eps, V, p0, p10, q0, q10, table_handle=0, n_workers=1,
                            _chunks=None, _pool=None):
-    """
-    Build pdf_func(Ep_flat, Eq_flat) -> values_flat backed by the Fortran
-    Ppq_NR (nuclear recoil band PDF).  A genuine probability density, just
-    over the full physical (Ep, Eq) plane rather than your analysis region
-    -- a much bigger box.  Divide by Ppq_region_NR's integral over your
-    region to renormalize (condition) it onto that region, which is what a
-    likelihood over cropped data needs.  For a fit or MCMC, use Ppq_compiled
-    (python/Ppq_fort.py) instead, which does that for you.
+    """Build pdf_func(Ep_flat, Eq_flat) -> values_flat for the NR band.
 
-    All physics parameters are required:
-      k, Z           : Lindhard ionization yield calibration constant and
-                        target atomic number
-      F0             : Fano factor (constant)
-      eps            : energy per e/h pair [keV]
-      V              : bias voltage [V]
-      p0, p10        : phonon resolution parameters
-      q0, q10        : charge resolution parameters
+    Backed by the Fortran Ppq_NR (nuclear recoil band PDF). A genuine
+    probability density, just over the full physical (Ep, Eq) plane
+    rather than your analysis region -- a much bigger box. Divide by
+    Ppq_region_NR's integral over your region to renormalize (condition)
+    it onto that region, which is what a likelihood over cropped data
+    needs. For a fit or MCMC, use Ppq_compiled (python/Ppq_fort.py)
+    instead, which does that for you.
 
-    table_handle : int
+    Parameters
+    ----------
+    k, Z : float
+        Lindhard ionization yield calibration constant and target atomic
+        number. Required.
+    F0 : float
+        Fano factor (constant). Required.
+    eps : float
+        Energy per e/h pair, keV. Required.
+    V : float
+        Bias voltage, V. Required.
+    p0, p10 : float
+        Phonon resolution parameters. Required.
+    q0, q10 : float
+        Charge resolution parameters. Required.
+    table_handle : int, optional
         0 (default) for the closed-form PErecoil_NR spectrum, or a handle
         from PErecoil_fit_register for a fitted one -- an explicit
         argument of every call, not ambient state (see
         adr/0003-per-instance-perecoil-tables.md). Ppq_densities passes
         its own stored handle here automatically; nothing outside this
         module and Ppq_fort.py should need to pass one directly.
-
-    n_workers : int or None
+    n_workers : int or None, optional
         Python threads splitting large requests into chunks, on top of the
-        library's own OpenMP threading inside each chunk (adr/0005). Default
-        1: an ifx or flang build already parallelizes each call over the
-        events with OpenMP (OMP_NUM_THREADS; nearly linear, ~100x on 128
-        cores), and extra Python threads on top only add overhead -- each
-        one starts its own OpenMP team, so a higher default used to
-        oversubscribe the machine (os.cpu_count() threads x OMP_NUM_THREADS
-        each; measured 20x slower than OpenMP alone on a 128-core node, and
-        enough to abort with "OMP: Error #34" at the per-user thread limit).
-        A gfortran build has no OpenMP parallelism (`do concurrent` runs
-        serially -- see "Building from source"), so there pass n_workers > 1
-        (with OMP_NUM_THREADS=1) for any parallelism at all. None means
-        os.cpu_count(), for callers who opt in. Requests of <= 16 points
-        bypass the pool (e.g. scalar calls from scipy quadrature).
-
-    _chunks, _pool : internal, not for direct use. Ppq_compiled passes its
-        own cost_sorted_chunks(...)/ThreadPoolExecutor, precomputed once at
+        library's own OpenMP threading inside each chunk (adr/0005).
+        Default 1: an ifx or flang build already parallelizes each call
+        over the events with OpenMP (OMP_NUM_THREADS; nearly linear, ~100x
+        on 128 cores), and extra Python threads on top only add overhead
+        -- each one starts its own OpenMP team, so a higher default used
+        to oversubscribe the machine (os.cpu_count() threads x
+        OMP_NUM_THREADS each; measured 20x slower than OpenMP alone on a
+        128-core node, and enough to abort with "OMP: Error #34" at the
+        per-user thread limit). A gfortran build has no OpenMP
+        parallelism (`do concurrent` runs serially -- see "Building from
+        source"), so there pass n_workers > 1 (with OMP_NUM_THREADS=1)
+        for any parallelism at all. None means os.cpu_count(), for
+        callers who opt in. Requests of <= 16 points bypass the pool
+        (e.g. scalar calls from scipy quadrature).
+    _chunks, _pool : optional
+        Internal, not for direct use. Ppq_compiled passes its own
+        cost_sorted_chunks(...)/ThreadPoolExecutor, precomputed once at
         construction for its fixed ep_data/eq_data (adr/0008 item 3),
         instead of letting every call here rebuild and tear both down.
 
-    Invalid physics parameters (e.g. p10 < p0) surface as NaN in the
-    returned array rather than being silently zeroed -- Ppq_NR's own
-    validation is limited (see Ppq_region_NR for the fuller guard a
-    fit/MCMC's Ppq_compiled always runs behind this), so a NaN here is a
-    sign the parameters themselves are wrong, not that the density is
-    genuinely tiny.
+    Returns
+    -------
+    callable
+        ``pdf_func(Ep_flat, Eq_flat) -> values_flat``. Invalid physics
+        parameters (e.g. p10 < p0) surface as NaN in the returned array
+        rather than being silently zeroed -- Ppq_NR's own validation is
+        limited (see Ppq_region_NR for the fuller guard a fit/MCMC's
+        Ppq_compiled always runs behind this), so a NaN here is a sign
+        the parameters themselves are wrong, not that the density is
+        genuinely tiny.
     """
     api = _load_library()
     if n_workers is None:
@@ -321,10 +332,37 @@ def make_Ppq_densities_NR(*, k, Z, F0, eps, V, p0, p10, q0, q10, table_handle=0,
 
 def make_Ppq_densities_ER(*, F0, eps, V, p0, p10, q0, q10, table_handle=0, n_workers=1,
                            _chunks=None, _pool=None):
-    """Same as make_Ppq_densities_NR but for the Fortran Ppq_ER (gamma /
-    ER band).  The yield is fixed at Y = 1 internally, so k and Z are not
-    taken.  Also a full-plane density, not yet renormalized to a region --
-    see that function's docstring, including for table_handle."""
+    """Build pdf_func(Ep_flat, Eq_flat) -> values_flat for the ER band.
+
+    Same as `make_Ppq_densities_NR` but for the Fortran Ppq_ER (gamma/ER
+    band). The yield is fixed at Y = 1 internally, so `k` and `Z` are not
+    taken. Also a full-plane density, not yet renormalized to a region --
+    see that function's docstring, including for `table_handle`.
+
+    Parameters
+    ----------
+    F0 : float
+        Fano factor (constant). Required.
+    eps : float
+        Energy per e/h pair, keV. Required.
+    V : float
+        Bias voltage, V. Required.
+    p0, p10 : float
+        Phonon resolution parameters. Required.
+    q0, q10 : float
+        Charge resolution parameters. Required.
+    table_handle : int, optional
+        See `make_Ppq_densities_NR`.
+    n_workers : int or None, optional
+        See `make_Ppq_densities_NR`.
+    _chunks, _pool : optional
+        See `make_Ppq_densities_NR`.
+
+    Returns
+    -------
+    callable
+        ``pdf_func(Ep_flat, Eq_flat) -> values_flat``.
+    """
     api = _load_library()
     if n_workers is None:
         n_workers = os.cpu_count()
