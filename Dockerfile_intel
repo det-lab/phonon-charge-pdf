@@ -143,4 +143,4 @@ CMD fpm test --compiler ifx --flag "-fpp -O3 -qopenmp -DHAVE_MULTI_IMAGE_SUPPORT
     && echo "--- profile_driver output ---" \
     && fpm run profile_driver --compiler ifx --flag "-fpp -O3 -qopenmp -DHAVE_MULTI_IMAGE_SUPPORT=0" --profile release \
     && echo "--- chi-square smoke test (100 throws) ---" \
-    && python /app/test/python/test_chisquare_nr_simulator.py 100
+    && python /app/test/python/test_chisquare_simulator_nr.py 100
