@@ -97,7 +97,7 @@ RUN mkdir -p /app/src /app/test /app/app /app/python /app/scripts \
     && rm -rf /tmp/pdf_src
 
 # version.f90.inc (PpqFort_version(); not committed, see the script) must
-# exist before fpm build/test -- it is a plain `include` in src/PpqFort_m.f90
+# exist before fpm build/test -- it is a plain `include` in src/Ppq_fort_m.f90
 RUN python scripts/generate_version_include.py
 
 # Link the Intel OpenMP runtime into everything fpm builds here (including
@@ -106,7 +106,17 @@ RUN python scripts/generate_version_include.py
 # Python ctypes load of libphonon_charge_pdf.so fails.  This lives here
 # rather than in fpm.toml because libiomp5 is Intel-specific: the gfortran
 # build uses libgomp (linked automatically by -fopenmp).
-ENV FPM_LDFLAGS="-liomp5"
+# -Wl,-rpath,$ORIGIN (adr/0007): libphonon_charge_pdf.so finds libassert.so/
+# libjulienne.so next to itself without LD_LIBRARY_PATH. Single-quoted, with
+# a literal backslash before $ORIGIN: Docker's own ENV substitution leaves a
+# single-quoted value alone, and fpm's own handling of FPM_LDFLAGS for this
+# compiler passes it through one more layer of shell substitution than
+# gfortran's --link-flag does (empirically, for flang -- a bare $ORIGIN here
+# ends up as garbage, not $ORIGIN, in the installed library's RUNPATH; ifx
+# is assumed to share this, both being clang-driver-based, though not
+# separately confirmed), so the one backslash is needed to survive that
+# extra layer, not to survive this ENV instruction itself.
+ENV FPM_LDFLAGS='-liomp5 -Wl,-rpath,\$ORIGIN -Wl,--enable-new-dtags'
 
 # Build the Fortran library and copy all shared objects to /app/lib so the
 # Python ctypes wrapper can find them via LD_LIBRARY_PATH.
@@ -124,12 +134,13 @@ ENV LD_LIBRARY_PATH=/app/lib:/opt/anaconda/envs/pdf/lib:${LD_LIBRARY_PATH}
 
 # Published normalization tables (python/cli/table_registry.json), fetched and
 # hash-checked at build time -- HPC compute nodes often have no internet.
-# python/cli/normtables.py (and so PpqPDF(ppqn_table=NAME)) finds them here.
+# python/cli/normtables.py (and so Ppq(Ppq_table_NR=NAME)) finds them here.
 ENV PDF_TABLES_DIR=/app/tables
-RUN mkdir -p /app/tables && python /app/python/cli/normtables.py fetch --all
+RUN mkdir -p /app/tables && python /app/python/cli/normtables.py fetch --all \
+    && chmod -R a+rX /app/tables
 
 CMD fpm test --compiler ifx --flag "-fpp -O3 -qopenmp -DHAVE_MULTI_IMAGE_SUPPORT=0" --profile release \
     && echo "--- profile_driver output ---" \
     && fpm run profile_driver --compiler ifx --flag "-fpp -O3 -qopenmp -DHAVE_MULTI_IMAGE_SUPPORT=0" --profile release \
     && echo "--- chi-square smoke test (100 throws) ---" \
-    && python /app/test/python/test_chisquare_nr_simulator.py 100
+    && python /app/test/python/test_chisquare_simulator_nr.py 100

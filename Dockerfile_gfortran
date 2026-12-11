@@ -11,8 +11,12 @@ ENV DEBIAN_FRONTEND=noninteractive
 # that exact revision from GitHub, ignoring the local checkout.
 ARG GIT_REF=""
 
-# python3-numpy/python3-scipy provide the packages needed by the python
-# test scripts; python-is-python3 lets them be invoked as `python`
+# python3-numpy/python3-scipy/python3-pandas are this project's core
+# runtime dependencies (see pyproject.toml's `dependencies`) -- pandas in
+# particular is a hard import in event_generator.py, not just a test
+# dependency; python-is-python3 lets them be invoked as `python`.
+# equibin is also core now (goodness_of_fit.py), installed below with
+# the pip-only packages since it has no apt package.
 RUN apt-get update && apt-get install -y \
     git \
     curl \
@@ -23,19 +27,23 @@ RUN apt-get update && apt-get install -y \
     python-is-python3 \
     python3-numpy \
     python3-scipy \
+    python3-pandas \
     python3-pip \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/*
 
-# matplotlib/equibin/lintsampler are needed by the chi-square validation
-# scripts under test/python/ (test_chisquare_*.py, chisquare_harness.py,
-# sample_from_pdf.py); not available via apt, unlike numpy/scipy above.
-# Matches the same three packages environment.yaml installs for the
-# ifx/flang containers.  h5py is for the precomputed normalization
-# tables (python/cli/normgrid.py), pooch for fetching the published ones
-# (python/cli/normtables.py).
+# equibin (core, goodness_of_fit.py) and matplotlib/lintsampler (needed
+# only by the chi-square validation scripts under test/python/:
+# test_chisquare_*.py, sample_from_pdf.py) aren't available via apt,
+# unlike numpy/scipy/pandas above. Matches the same packages
+# environment.yaml installs for the ifx/flang containers. h5py is for
+# the precomputed normalization tables (python/cli/normgrid.py), pooch
+# for fetching the published ones (python/cli/normtables.py). tomli_w is
+# for python/params.py's flat TOML parameter files (adr/0023) --
+# write-only, no stdlib equivalent; reading uses stdlib tomllib (this
+# image's python3 is >= 3.11).
 RUN pip install --break-system-packages --no-cache-dir \
-    matplotlib equibin lintsampler h5py pooch
+    matplotlib equibin lintsampler h5py pooch tomli_w
 
 # Set up working directory
 WORKDIR /app
@@ -81,18 +89,47 @@ RUN mkdir -p /app/src /app/test /app/python /app/scripts \
     && rm -rf /tmp/pdf_src
 
 # version.f90.inc (PpqFort_version(); not committed, see the script) must
-# exist before fpm build/test -- it is a plain `include` in src/PpqFort_m.f90
+# exist before fpm build/test -- it is a plain `include` in src/Ppq_fort_m.f90
 RUN python scripts/generate_version_include.py
 
 # Now compile the fortran code
-RUN fpm test --compiler gfortran --profile release --flag "-march=native -fopenmp -ftree-parallelize-loops=4 -fcoarray=single -fPIC"
-RUN fpm install --prefix=. --flag "-march=native -fopenmp -ftree-parallelize-loops=4 -fcoarray=single -fPIC"
+RUN fpm test --compiler gfortran --profile release --flag "-march=native -fopenmp -ftree-parallelize-loops=4 -fcoarray=single -fPIC -cpp"
+# adr/0007: RUNPATH $ORIGIN, so libphonon_charge_pdf.so finds libassert.so/
+# libjulienne.so next to itself without LD_LIBRARY_PATH. \$ORIGIN (not
+# $ORIGIN) so the shell doesn't expand it as a variable before fpm/the
+# linker ever see it.
+# -fopenmp here too (not just as a --flag above): PpqFort_set_threads/
+# get_threads (adr/0005) now make real omp_lib calls under gfortran too
+# (gfortran's own -fopenmp above means _OPENMP is defined for it, same as
+# ifx/flang -- harmless but ineffective there, since gfortran's own do
+# concurrent loops don't run through OpenMP regardless), which needs
+# libgomp linked in -- without it the .so builds but ctypes.CDLL fails
+# with "undefined symbol: omp_get_max_threads_".
+# rm -rf build: fpm's cache is keyed on --flag, not --link-flag, so without
+# this, install below can just reuse fpm test's already-linked .so (built
+# above with no --link-flag at all) instead of relinking it with the rpath
+# flag -- confirmed (empirically, for a different fpm/compiler combination,
+# but the risk is the same here) via readelf showing no RUNPATH at all.
+RUN rm -rf build && fpm install --prefix=. --flag "-march=native -fopenmp -ftree-parallelize-loops=4 -fcoarray=single -fPIC -cpp" \
+    --link-flag "-fopenmp -Wl,-rpath,\$ORIGIN -Wl,--enable-new-dtags"
 
 # Needed to find the appropriate .so files from within python
 ENV LD_LIBRARY_PATH=/app/lib
 
+# Install the Python package, so `import phonon_charge_pdf` works without
+# the sys.path inserts the scripts use.  --no-deps: the dependencies came
+# from apt and pip above.  No .git exists in this image, so setuptools-scm
+# cannot derive a version; hand it the one in fpm.toml (the same source
+# PpqFort_version() reports).  The compiled library is not bundled here: it
+# is found through LD_LIBRARY_PATH above (the bare-name candidate in
+# python/internal/_Ppq_fort_bindings.py).
+RUN SETUPTOOLS_SCM_PRETEND_VERSION="$(sed -n 's/^version *= *"\(.*\)"/\1/p' fpm.toml | head -n1)" \
+    pip install --break-system-packages --no-deps --no-cache-dir . \
+    && python -c "import phonon_charge_pdf as p; print('installed phonon-charge-pdf', p.__version__)"
+
 # Published normalization tables (python/cli/table_registry.json), fetched and
 # hash-checked at build time -- HPC compute nodes often have no internet.
-# python/cli/normtables.py (and so PpqPDF(ppqn_table=NAME)) finds them here.
+# python/cli/normtables.py (and so Ppq(Ppq_table_NR=NAME)) finds them here.
 ENV PDF_TABLES_DIR=/app/tables
-RUN mkdir -p /app/tables && python /app/python/cli/normtables.py fetch --all
+RUN mkdir -p /app/tables && python /app/python/cli/normtables.py fetch --all \
+    && chmod -R a+rX /app/tables

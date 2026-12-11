@@ -90,14 +90,23 @@ RUN mkdir -p /app/src /app/test /app/python /app/scripts \
     && rm -rf /tmp/pdf_src
 
 # version.f90.inc (PpqFort_version(); not committed, see the script) must
-# exist before fpm build/test -- it is a plain `include` in src/PpqFort_m.f90
+# exist before fpm build/test -- it is a plain `include` in src/Ppq_fort_m.f90
 RUN python scripts/generate_version_include.py
 
 # Link the LLVM OpenMP runtime into everything fpm builds here (including
 # interactive fpm invocations inside the container).  The flang-compiled
 # shared library references __kmpc_* symbols, and without -fopenmp at link
 # time the Python ctypes load of libphonon_charge_pdf.so fails.
-ENV FPM_LDFLAGS="-fopenmp"
+# -Wl,-rpath,$ORIGIN (adr/0007): libphonon_charge_pdf.so finds libassert.so/
+# libjulienne.so next to itself without LD_LIBRARY_PATH. Single-quoted, with
+# a literal backslash before $ORIGIN: Docker's own ENV substitution leaves a
+# single-quoted value alone, and fpm's own handling of FPM_LDFLAGS for this
+# compiler passes it through one more layer of shell substitution than
+# gfortran's --link-flag does (empirically -- a bare $ORIGIN here ends up as
+# garbage, not $ORIGIN, in the installed library's RUNPATH), so the one
+# backslash is needed to survive that extra layer, not to survive this ENV
+# instruction itself.
+ENV FPM_LDFLAGS='-fopenmp -Wl,-rpath,\$ORIGIN -Wl,--enable-new-dtags'
 
 # Now compile the fortran code.
 # The compiler is invoked as `flang`: the flang-new name was dropped in
@@ -106,14 +115,26 @@ ENV FPM_LDFLAGS="-fopenmp"
 # LD_LIBRARY_PATH is cleared for the compile: the Intel packages in the
 # conda env put their own (stripped) libLLVM on the path at activation,
 # which breaks the system flang with a symbol lookup error.
-RUN LD_LIBRARY_PATH="" fpm test --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host" \
-    && LD_LIBRARY_PATH="" fpm install --prefix=. --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host"
+RUN LD_LIBRARY_PATH="" fpm test --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host -cpp" \
+    && LD_LIBRARY_PATH="" fpm install --prefix=. --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host -cpp"
 
 # Needed to find the appropriate .so files from within python
 ENV LD_LIBRARY_PATH=/app/lib:$LD_LIBRARY_PATH
 
+# Install the Python package into the pdf env, so `import phonon_charge_pdf`
+# works without the sys.path inserts the scripts use.  --no-deps:
+# environment.yaml already provides the dependencies.  No .git exists in
+# this image, so setuptools-scm cannot derive a version; hand it the one in
+# fpm.toml (the same source PpqFort_version() reports).  The compiled
+# library is not bundled here: it is found through LD_LIBRARY_PATH above
+# (the bare-name candidate in python/internal/_Ppq_fort_bindings.py).
+RUN SETUPTOOLS_SCM_PRETEND_VERSION="$(sed -n 's/^version *= *"\(.*\)"/\1/p' fpm.toml | head -n1)" \
+    pip install --no-deps --no-cache-dir . \
+    && python -c "import phonon_charge_pdf as p; print('installed phonon-charge-pdf', p.__version__)"
+
 # Published normalization tables (python/cli/table_registry.json), fetched and
 # hash-checked at build time -- HPC compute nodes often have no internet.
-# python/cli/normtables.py (and so PpqPDF(ppqn_table=NAME)) finds them here.
+# python/cli/normtables.py (and so Ppq(Ppq_table_NR=NAME)) finds them here.
 ENV PDF_TABLES_DIR=/app/tables
-RUN mkdir -p /app/tables && python /app/python/cli/normtables.py fetch --all
+RUN mkdir -p /app/tables && python /app/python/cli/normtables.py fetch --all \
+    && chmod -R a+rX /app/tables

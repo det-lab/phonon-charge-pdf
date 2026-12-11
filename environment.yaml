@@ -36,3 +36,6 @@ dependencies:
   - pip:
     - equibin
     - lintsampler
+    # tomli_w: write-only for python/params.py's flat TOML parameter files
+    # (adr/0023) -- reading uses stdlib tomllib (python=3.12 above).
+    - tomli_w

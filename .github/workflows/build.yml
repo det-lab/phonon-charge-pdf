@@ -3,7 +3,30 @@
 
 name: Build
 
-on: [push, pull_request]
+on:
+  push:
+    branches: [main, develop]   # post-merge sanity builds only -- see below
+  pull_request: {}
+
+# A feature/PR branch gets exactly one run, from pull_request -- push is
+# scoped to main/develop (post-merge sanity builds, which have no PR of
+# their own to run under) so a push to an open PR's branch doesn't also
+# fire a second, redundant push-triggered run of the same commit. That
+# used to rely on the concurrency group below to cancel the duplicate
+# instead of not creating it -- cancelled, but harmless on its own, except
+# that develop's branch ruleset's required-status-checks evaluation
+# counts a cancelled run of a required context as a failure even when a
+# newer run of the same context on the same commit succeeded, so a PR
+# branch's own push-triggered duplicate could permanently block its merge
+# (discovered on PR #62 after the matrix trim; the push-run's "cancelled"
+# conclusion, not any real failure, was what the ruleset was reacting to).
+# The concurrency group still matters for genuinely rapid pushes to the
+# same branch (superseding an in-progress run with a newer one), so it
+# stays -- it just no longer needs to dedupe push vs. pull_request, since
+# a PR branch no longer gets both.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
 
 defaults:
   run:
@@ -16,7 +39,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-15, macos-15-intel, ubuntu-24.04]
+        os: [macos-26, macos-15, ubuntu-24.04]
         compiler: [ gfortran ]
         version: [ 15 ]
         extra_flags: [ -g -O3 ]
@@ -28,44 +51,61 @@ jobs:
         include:
           # --- LLVM flang coverage ---
 
-          # macos-15-intel is deliberately NOT covered here: flang is a Tier 3
-          # Homebrew formula there and Intel bottles for it are unreliable, so
-          # `brew install flang` compiles LLVM + flang from source, ~4 hours,
-          # every run -- not a flake, reproduced and timed via the GitHub API.
-          # gfortran still covers it above (it has a stable bottle everywhere).
+          # macos-15-intel was dropped entirely (2026-12-09): it was by far
+          # the slowest job in the whole matrix (~20+ min just installing
+          # Homebrew deps, vs ~2-3 min for every other macOS job) on a
+          # platform GitHub/Apple are phasing out of the hosted runner pool
+          # anyway. flang was never covered there either: it's a Tier 3
+          # Homebrew formula on Intel and `brew install flang` compiles LLVM
+          # + flang from source, ~4 hours, every run -- not a flake,
+          # reproduced and timed via the GitHub API.
           # macos-26 (Apple Silicon) isn't covered here either, pending
           # confirmation Homebrew has a flang bottle for it yet -- it only
           # replaced the deprecated macos-14 runner in the gfortran-only list
           # above, same reasoning as macos-14 before it. The macos-15 (Apple
           # Silicon) entry below already gives real flang-on-macOS signal,
           # with a working bottle, in a couple of minutes.
+          #
+          # version: latest, not a real pin -- Homebrew's `flang` formula is
+          # unversioned and depends on the unversioned `llvm` formula, not
+          # any `llvm@N`; there is no `flang@N`. (This used to say 21 and
+          # `brew install llvm@21 flang`, but llvm@21 was never actually
+          # used -- it's keg-only and nothing here reads its path; the
+          # CFLAGS/PATH below come from plain `flang`'s own Cellar/opt
+          # entries, whatever LLVM version that formula currently depends
+          # on. Confirmed in CI: `flang`'s own Cellar entry was 23.1.7 while
+          # llvm@21 sat installed but unlinked and unread.)
           - os: macos-15
             compiler: flang
-            version: 21
+            version: latest
 
           # https://hub.docker.com/r/snowstep/llvm/tags
+          #
+          # -fPIC: unlike every other Linux row here, this flang build does
+          # not default to position-independent code -- without it, linking
+          # libphonon_charge_pdf.so fails with "relocation R_X86_64_PC32
+          # against symbol `fit_registry` can not be used when making a
+          # shared object".
           - os: ubuntu-24.04
             compiler: flang
             version: latest
+            extra_flags: -fPIC
             container: snowstep/llvm:noble
           - os: ubuntu-22.04
             compiler: flang
             version: latest
+            extra_flags: -fPIC
             container: snowstep/llvm:jammy
 
           # https://hub.docker.com/r/phhargrove/llvm-flang/tags
-          - os: ubuntu-24.04
-            compiler: flang
-            version: 22
-            container: phhargrove/llvm-flang:22.1.3-latest
-          - os: ubuntu-24.04
-            compiler: flang
-            version: 21
-            container: phhargrove/llvm-flang:21.1.0-latest
-          - os: ubuntu-24.04
-            compiler: flang
-            version: 20
-            container: phhargrove/llvm-flang:20.1.0-latest
+          #
+          # 20, 21 (ubuntu), and 22 were dropped (2026-12-09): all four
+          # pinned versions (19-22) failed identically on a real
+          # standards-conformance bug (adr/0017's PR -- see git history),
+          # so the middle two were buying no extra signal over the
+          # oldest-pinned/latest pair kept here. 21 on macos-15 above stays:
+          # that's the only macOS flang coverage, not a version-redundancy
+          # case.
           - os: ubuntu-24.04
             compiler: flang
             version: 19
@@ -132,7 +172,7 @@ jobs:
       if: contains(matrix.os, 'macos') && matrix.compiler == 'flang'
       run: |
         set -x
-        brew install llvm@${COMPILER_VERSION} flang
+        brew install flang
         # workaround issue #228: clang cannot find homebrew flang's C header
         for p in /opt/homebrew /usr/local $(brew --prefix) ; do find $p/Cellar/flang -name ISO_Fortran_binding.h 2>/dev/null || true ; done
         echo "CFLAGS=-I$(dirname $(find $(brew --prefix)/Cellar/flang -name ISO_Fortran_binding.h | head -1)) ${CFLAGS}" >> "$GITHUB_ENV"
@@ -140,7 +180,7 @@ jobs:
         echo "PATH=$(brew --prefix)/opt/llvm/bin:${PATH}" >> "$GITHUB_ENV"
 
     - name: Checkout code
-      uses: actions/checkout@v4
+      uses: actions/checkout@v5
       with:
         # setuptools-scm (pyproject.toml) derives the package version from
         # the nearest git tag. This step runs after the dependency-install
@@ -156,19 +196,48 @@ jobs:
     - name: Setup Compilers
       run: |
         set -x
+        # -cpp/-fpp/--cpp: enables the preprocessor, which
+        # PpqFort_set_threads/get_threads's #ifdef _OPENMP guard
+        # (adr/0005-openmp-is-the-thread-layer.md) needs to parse at all.
+        # ifx's own -coarray flag apparently defines _OPENMP on its own
+        # (observed in CI, not assumed -- the real omp_lib branch compiled
+        # in with no -qopenmp anywhere), so PpqFort_set_threads/get_threads'
+        # omp_get_max_threads/omp_set_num_threads calls need the real
+        # runtime actually linked in via -qopenmp too, not just the
+        # preprocessor macro satisfied; without it, fpm test's own
+        # executables (driver, profile_driver, profile_region) fail to
+        # link with "undefined reference to omp_get_max_threads".
+        # -DHAVE_MULTI_IMAGE_SUPPORT=0: this project never runs with more
+        # than one coarray image, so julienne's own this_image()/
+        # num_images() calls are compiled out (see julienne's own use of
+        # the macro). ifx 2025.2.2 and later fail to link driver/
+        # profile_driver/profile_region with "undefined reference to
+        # for_rtl_ICAF_BROADCAST_OP_DESCR" once -qopenmp is added above
+        # (2025.2.0 doesn't hit this -- an ifx-version-specific interaction
+        # between -coarray's runtime and -qopenmp, confirmed in CI, not
+        # assumed); matches the same define Dockerfile_intel/
+        # Dockerfile_tau_intel/Makefile's install-ifx already use for ifx.
+        #
+        # $GITHUB_ENV doesn't accumulate repeated writes to the same key
+        # within one step -- the last "FFLAGS=..." line wins for later
+        # steps, not a fold over all of them (confirmed in CI: FFLAGS
+        # downstream was just the single last value appended here, every
+        # earlier one silently dropped). Build FFLAGS up in a local shell
+        # variable and write it to $GITHUB_ENV exactly once per branch.
         if test "$FC" = "flang" ; then \
           echo "FPM_FC=flang-new" >> "$GITHUB_ENV" ; \
+          NEW_FFLAGS="-cpp $FFLAGS" ; \
         elif test "$FC" = "ifx" ; then \
           echo "FPM_FC=ifx" >> "$GITHUB_ENV" ; \
-          echo "FFLAGS=-fpp $FFLAGS" >> "$GITHUB_ENV" ; \
-          echo "FFLAGS=-coarray $FFLAGS" >> "$GITHUB_ENV" ; \
+          NEW_FFLAGS="-fpp -coarray -qopenmp -DHAVE_MULTI_IMAGE_SUPPORT=0 $FFLAGS" ; \
         elif test "$FC" = "lfortran" ; then \
           echo "FPM_FC=lfortran" >> "$GITHUB_ENV" ; \
-          echo "FFLAGS=--cpp $FFLAGS" >> "$GITHUB_ENV" ; \
+          NEW_FFLAGS="--cpp $FFLAGS" ; \
         else \
           echo "FPM_FC=gfortran-${COMPILER_VERSION}" >> "$GITHUB_ENV" ; \
-          echo "FFLAGS=-ffree-line-length-0 $FFLAGS" >> "$GITHUB_ENV" ; \
+          NEW_FFLAGS="-ffree-line-length-0 -cpp $FFLAGS" ; \
         fi
+        echo "FFLAGS=$NEW_FFLAGS" >> "$GITHUB_ENV"
         if test -n "${{ matrix.error_stop_code }}" ; then \
           echo "ERROR_STOP_CODE=${{ matrix.error_stop_code }}" >> "$GITHUB_ENV" ; \
         else \
@@ -205,7 +274,7 @@ jobs:
         done
 
     - name: Generate version include
-      # src/PpqFort_m.f90 `include`s src/version.f90.inc (not committed --
+      # src/Ppq_fort_m.f90 `include`s src/version.f90.inc (not committed --
       # see scripts/generate_version_include.py), generated here from
       # fpm.toml's version field directly in POSIX sh/sed rather than by
       # calling that script, since several matrix jobs run in minimal
@@ -232,7 +301,7 @@ jobs:
         echo "FFLAGS=$FFLAGS"
         fpm test                              ${FPM_FLAGS} --flag "$FFLAGS"
 
-    # Python validation of python/ppq_dist.py and python/event_generator.py
+    # Python validation of python/Ppq_py.py and python/event_generator.py
     # against the compiled Fortran library. Skipped for:
     # - the phhargrove/llvm-flang containers, which are minimal
     #   (non-apt-based) images that can't reliably get a Python + pip
@@ -247,7 +316,7 @@ jobs:
     #   is a separate problem from wiring Python into CI; left for later.
     - name: Install Python
       if: ${{ !contains(matrix.container, 'phhargrove') && matrix.compiler != 'ifx' }}
-      uses: actions/setup-python@v5
+      uses: actions/setup-python@v6
       with:
         python-version: '3.12'
 
@@ -265,11 +334,11 @@ jobs:
         # shebang carries the *host* runner's tool-cache path -- one more
         # path that doesn't resolve inside the container.
         #
-        # An editable install of the whole package (pyproject.toml's [test]
-        # extra covers everything below, not a bare numpy/scipy/... list)
-        # so CI also validates that `pip install` itself works, not just
-        # the modules it happens to install.
-        "$pythonLocation/bin/python" -m pip install -e ".[test]"
+        # An editable install of the whole package (pyproject.toml's
+        # [test]/[params] extras cover everything below, not a bare
+        # numpy/scipy/... list) so CI also validates that `pip install`
+        # itself works, not just the modules it happens to install.
+        "$pythonLocation/bin/python" -m pip install -e ".[test,params]"
 
     - name: Validate pip packaging (graceful degradation without Fortran)
       if: ${{ !contains(matrix.container, 'phhargrove') && matrix.compiler != 'ifx' }}
@@ -278,17 +347,54 @@ jobs:
         # Deliberately before "Install compiled library to lib/": the
         # point is to prove the package imports and its pure-Python half
         # (event_generator.py) works with no Fortran library anywhere on
-        # the system, while PpqPDF fails clearly at construction instead
+        # the system, while Ppq_compiled fails clearly at construction instead
         # of silently succeeding.
         "$pythonLocation/bin/python" test/python/test_pip_packaging.py
+        # python/params.py (adr/0023) needs no Fortran either -- TOML in,
+        # a plain dict out.
+        "$pythonLocation/bin/python" test/python/test_params.py
 
     - name: Install compiled library to lib/
       if: ${{ !contains(matrix.container, 'phhargrove') && matrix.compiler != 'ifx' }}
       run: |
         set -x
-        fpm install --prefix=. ${FPM_FLAGS} --flag "$FFLAGS"
+        # fpm's build cache is keyed on --flag, not --link-flag: the
+        # "Build and Test" step just above already built
+        # libphonon_charge_pdf.so (with no --link-flag at all) under the
+        # same --flag, so fpm install below would otherwise just copy
+        # that cached .so instead of relinking it with the rpath flag --
+        # confirmed via readelf (RUNPATH entirely absent, not malformed)
+        # against the exact failing container/fpm version, not assumed.
+        rm -rf build
+        # adr/0007: RUNPATH $ORIGIN (ELF only -- macOS's Mach-O equivalent,
+        # @loader_path, is a separate item per the ADR itself), so
+        # libphonon_charge_pdf.so finds libassert.so/libjulienne.so next to
+        # itself without LD_LIBRARY_PATH. $ORIGIN must reach the linker
+        # literally, not expanded by the shell as a variable -- but how
+        # much escaping that needs is compiler-specific, empirically:
+        # gfortran's --link-flag only needs one backslash (\$ORIGIN), but
+        # flang's (and ifx's, assumed to match -- both clang-driver-based)
+        # own handling of --link-flag passes it through one more shell
+        # substitution, needing a second backslash to survive that (a bare
+        # $ORIGIN, or a single-escaped \$ORIGIN, both reach ld as garbage
+        # for flang -- confirmed via readelf, not assumed).
+        if [ "${{ contains(matrix.os, 'macos') }}" = "true" ] ; then
+          fpm install --prefix=. ${FPM_FLAGS} --flag "$FFLAGS"
+        elif [ "${{ matrix.compiler }}" = "gfortran" ] ; then
+          fpm install --prefix=. ${FPM_FLAGS} --flag "$FFLAGS" \
+            --link-flag "-Wl,-rpath,\$ORIGIN -Wl,--enable-new-dtags"
+        else
+          fpm install --prefix=. ${FPM_FLAGS} --flag "$FFLAGS" \
+            --link-flag "-Wl,-rpath,\\\$ORIGIN -Wl,--enable-new-dtags"
+        fi
 
-    - name: Validate ppq_dist.py against the compiled library
+    - name: Validate RUNPATH $ORIGIN (adr/0007)
+      if: ${{ !contains(matrix.container, 'phhargrove') && matrix.compiler != 'ifx' }}
+      run: |
+        set -x
+        "$pythonLocation/bin/python" test/python/test_rpath_origin.py
+
+    - name: Validate Ppq_py.py against the compiled library
       if: ${{ !contains(matrix.container, 'phhargrove') && matrix.compiler != 'ifx' }}
       run: |
         set -x
@@ -305,7 +411,7 @@ jobs:
         export DYLD_LIBRARY_PATH="lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
         "$pythonLocation/bin/python" test/python/test_PpqFort.py
         "$pythonLocation/bin/python" test/python/test_PpqFort_vectorFuncs.py
-        "$pythonLocation/bin/python" test/python/test_safe_integrator_multimodal.py
+        "$pythonLocation/bin/python" test/python/test_integrate_inspect_multimodal.py
 
     - name: Validate the event generator against the compiled PDFs (smoke test)
       if: ${{ !contains(matrix.container, 'phhargrove') && matrix.compiler != 'ifx' }}
@@ -313,5 +419,5 @@ jobs:
         set -x
         export LD_LIBRARY_PATH="lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         export DYLD_LIBRARY_PATH="lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
-        "$pythonLocation/bin/python" test/python/test_chisquare_nr_simulator.py 100 64
-        "$pythonLocation/bin/python" test/python/test_chisquare_er_simulator.py 100 64
+        "$pythonLocation/bin/python" test/python/test_chisquare_simulator_nr.py 100 64
+        "$pythonLocation/bin/python" test/python/test_chisquare_simulator_er.py 100 64
