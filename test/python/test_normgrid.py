@@ -213,19 +213,19 @@ with tempfile.TemporaryDirectory() as d:
         check("a table merged with no perecoil= defaults to closed_form", t.perecoil == {"kind": "closed_form"})
 
         # ---- adr/0002/0011: normalization tables record (and check) their PErecoil fit ----
-        from erecoil_fit import PErecoilFit
+        from erecoil_fit import PErecoilFit, TurnOff
 
-        # C=0.1 is non-zero, so adr/0018 requires a turn-off (x0_off, w0_off)
+        # C=0.1 is non-zero, so adr/0018 requires a turn-off (TurnOff)
         # -- same mandatory-cutoff guardrail test_erecoil_fit.py exercises
         # directly; here it's incidental to what this test actually checks
         # (perecoil_identity's own hashing), so a fixed, wide turn-off well
         # past erecoil_max is enough to satisfy it without changing anything
         # these assertions care about.
-        pe_a = PErecoilFit([1.0], [40.0], 0.1, erecoil_max=400.0, x0_off=400.0, w0_off=40.0,
+        pe_a = PErecoilFit([1.0], [40.0], 0.1, erecoil_max=400.0, terms=[TurnOff(400.0, 40.0)],
                            detector="X17", band="NR", source="fitA.json")
-        pe_a_dup = PErecoilFit([1.0], [40.0], 0.1, erecoil_max=400.0, x0_off=400.0, w0_off=40.0,
+        pe_a_dup = PErecoilFit([1.0], [40.0], 0.1, erecoil_max=400.0, terms=[TurnOff(400.0, 40.0)],
                                detector="X17", band="NR", source="fitA_copy.json")
-        pe_b = PErecoilFit([1.0], [25.0], 0.1, erecoil_max=400.0, x0_off=400.0, w0_off=40.0,
+        pe_b = PErecoilFit([1.0], [25.0], 0.1, erecoil_max=400.0, terms=[TurnOff(400.0, 40.0)],
                            detector="X17", band="NR", source="fitB.json")
         id_a, id_a_dup, id_b = pe_a.perecoil_identity(), pe_a_dup.perecoil_identity(), pe_b.perecoil_identity()
         check("perecoil_identity: identical coefficients hash the same regardless of source",
@@ -233,8 +233,8 @@ with tempfile.TemporaryDirectory() as d:
         check("perecoil_identity: different decay length hashes differently",
               id_a["sha256"] != id_b["sha256"])
         check("perecoil_identity embeds the family/a/b/C",
-              id_a["family"] == "sum_of_exponentials_plus_const" and id_a["a"] == pe_a.a.tolist()
-              and id_a["b"] == pe_a.b.tolist() and id_a["C"] == pe_a.C)
+              id_a["family"] == "sum_of_exponentials_plus_const" and id_a["a"] == pe_a.amplitudes.tolist()
+              and id_a["b"] == pe_a.decay_lengths.tolist() and id_a["C"] == pe_a.floor)
 
         spec_pe = ng.make_grid_spec("NR", dict(k=2, F0=2, V=2, p0=2, dp=2, q0=2, dq=2), perecoil=id_a)
         check("spec carries the embedded perecoil entry",
