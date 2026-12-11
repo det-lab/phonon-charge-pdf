@@ -317,10 +317,18 @@ def generate_events(target_size, fraction_ER, seed, *,
     F0_NR, F0_ER : float
         Fano factor (constant), one per species -- ER and NR generally
         have different Fano factors even at the same operating point.
-    eps, V, p0, p10, q0, q10 : float
-        Shared detector parameters (energy per e/h pair, bias voltage,
-        phonon/charge resolution parameters) -- see Ppq_py.py's
-        sigp/sigq.
+    eps : float
+        Mean energy per electron/hole pair (keV), passed to `sigp`.
+    V : float
+        Detector bias voltage (V), passed to `sigp`.
+    p0 : float
+        Phonon-resolution floor (sigma at Erecoil = 0, keV), passed to `sigp`.
+    p10 : float
+        Phonon resolution at the Ba-133 calibration line (keV), passed to `sigp`.
+    q0 : float
+        Charge-resolution floor (sigma at Erecoil = 0, keV), passed to `sigq`.
+    q10 : float
+        Charge resolution at the Ba-133 calibration line (keV), passed to `sigq`.
     PErecoil_NR, PErecoil_ER : an erecoil_fit.PErecoilFit or
         erecoil_table.PErecoilTable, or None
         The true-recoil-energy spectrum to sample each species' Erecoil

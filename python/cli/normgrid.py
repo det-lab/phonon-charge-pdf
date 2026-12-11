@@ -91,8 +91,10 @@ DEFAULT_FIXED = {"Z": 32.0, "eps": 3.0e-3}
 # Per-band changes to DEFAULT_BOX.  ER: the effective electron-recoil Fano
 # factor at the low fields these detectors run at is ~0.2-0.3 (CDMSlite:
 # 0.21-0.29), above the literature 0.13, so the ER box brackets that instead
-# of the NR box's 1e-5..1.
-PDF_BOX_OVERRIDES = {"ER": {"F0": (0.1, 0.35)}}
+# of the NR box's 1e-5..1.  Widened to 0.01..0.4 (from 0.1..0.35): fits keep
+# driving F0_ER low and landing on the old box's edge, so this gives the fit
+# room to show whether there's a real floor or it's just misbehaving.
+PDF_BOX_OVERRIDES = {"ER": {"F0": (0.01, 0.4)}}
 
 
 def default_box(band):
