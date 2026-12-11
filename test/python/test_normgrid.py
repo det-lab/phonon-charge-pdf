@@ -355,13 +355,16 @@ with tempfile.TemporaryDirectory() as d:
 # ---- per-band default boxes ------------------------------------------------
 grid_ER = ng.make_grid_spec("ER", ng.RECOMMENDED_NODES["ER"])
 grid_NR = ng.make_grid_spec("NR", ng.RECOMMENDED_NODES["NR"])
-check("ER default box narrows F0 to 0.1-0.35", grid_ER["box"]["F0"] == [0.1, 0.35])
-check("NR default box keeps F0 1e-5..1", grid_NR["box"]["F0"] == [1e-5, 1.0])
+check("ER default box narrows F0 to the ER override",
+      grid_ER["box"]["F0"] == list(ng.PDF_BOX_OVERRIDES["ER"]["F0"]))
+check("NR default box keeps F0 at DEFAULT_BOX's range",
+      grid_NR["box"]["F0"] == list(ng.DEFAULT_BOX["F0"]))
 check("other axes are the same in both bands",
       all(grid_ER["box"][a] == grid_NR["box"][a] for a in grid_ER["box"] if a != "F0"))
 held_ER = ng.make_random_spec("ER", 40, seed=3)
+er_f0_lo, er_f0_hi = ng.PDF_BOX_OVERRIDES["ER"]["F0"]
 check("ER held-out points stay inside the ER F0 box",
-      all(0.1 <= ng.coords_at(held_ER, i)["F0"] <= 0.35 for i in range(40)))
+      all(er_f0_lo <= ng.coords_at(held_ER, i)["F0"] <= er_f0_hi for i in range(40)))
 
 # ---- out-of-box errors carry what is needed to act on them ----
 proc = _table_call_subprocess("table(**dict(mid, V=3.9))")
@@ -466,7 +469,7 @@ check("points outside: counted per axis, first one named, kills the process",
 
 # box specs
 check("parse_box replaces only the given axes", ng.parse_box("V=2.5:4", "ER")["V"] == (2.5, 4.0)
-      and ng.parse_box("V=2.5:4", "ER")["F0"] == (0.1, 0.35))
+      and ng.parse_box("V=2.5:4", "ER")["F0"] == tuple(ng.PDF_BOX_OVERRIDES["ER"]["F0"]))
 check("parse_box rejects an axis the band lacks", raises(ValueError, lambda: ng.parse_box("k=0.1:0.2", "ER")))
 check("parse_box rejects LO >= HI", raises(ValueError, lambda: ng.parse_box("V=3:2", "NR")))
 check("format_box_range rounds outward", ng.format_box_range(0.0474369, 0.4225631) == "0.04743:0.4226")

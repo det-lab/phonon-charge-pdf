@@ -55,8 +55,12 @@ check "custom box: chain succeeds" $?
 grep -q "(ER_ep2.5-350_eq0.75-200_box[0-9a-f]\{8\})" $TMP/box.log; check "custom box: tag carries the box hash" $?
 python - <<PY
 import json, sys
+sys.path.insert(0, "python")
+sys.path.insert(0, "python/cli")
+import normgrid as ng
+er_f0 = list(ng.PDF_BOX_OVERRIDES["ER"]["F0"])
 boxes = [json.load(open(f"$TMP/b/{f}"))["box"] for f in ("study.json", "held.json", "tol1e-7/spec.json")]
-sys.exit(0 if all(b["V"] == [2.6, 3.4] and b["dq"] == [0.0, 0.4] and b["F0"] == [0.1, 0.35] for b in boxes) else 1)
+sys.exit(0 if all(b["V"] == [2.6, 3.4] and b["dq"] == [0.0, 0.4] and b["F0"] == er_f0 for b in boxes) else 1)
 PY
 check "custom box: study, held-out and grid specs all use it" $?
 jobs_before=$(cat $MOCK_SLURM_DIR/last_job)

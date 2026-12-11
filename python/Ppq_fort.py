@@ -98,36 +98,47 @@ class Ppq_compiled:
 
     Parameters
     ----------
-    ep_range, eq_range : (float, float)
-        The (Ep, Eq) region the PDF is normalized over. Scalars at this
+    ep_range : (float, float)
+        The Ep region the PDF is normalized over. A scalar pair at this
         boundary (not a tuple) only below the C ABI, in
         python/internal/_Ppq_fort_bindings.py and the Fortran bind(c)
         interface itself -- ctypes/bind(c) only marshal simple scalars,
         not tuples, across that boundary.
-    ep_data, eq_data : array_like
-        The fixed observed dataset this fit is evaluated against. Every
-        event must already be inside ep_range x eq_range (closed edges) and
-        finite -- construction raises ValueError naming the count, side,
-        and most extreme violating value otherwise, rather than silently
-        normalizing a density over events it was never meant to cover
-        (adr/0004-reject-data-outside-region.md). Cut your data to the
-        region yourself first; this never does it for you.
-    norm_epsrel, norm_epsabs : float or None
-        Convergence tolerance for the normalization integral's doubling-
-        verified quadrature (see Ppq_region_NR's doc comment in
+    eq_range : (float, float)
+        Same as `ep_range` above, for the Eq axis.
+    ep_data : array_like
+        The fixed observed Ep dataset this fit is evaluated against.
+        Every event must already be inside ep_range x eq_range (closed
+        edges) and finite -- construction raises ValueError naming the
+        count, side, and most extreme violating value otherwise, rather
+        than silently normalizing a density over events it was never
+        meant to cover (adr/0004-reject-data-outside-region.md). Cut
+        your data to the region yourself first; this never does it for
+        you.
+    eq_data : array_like
+        Same as `ep_data` above, for the Eq axis.
+    norm_epsrel : float or None
+        Relative convergence tolerance for the normalization integral's
+        doubling-verified quadrature (see Ppq_region_NR's doc comment in
         src/Ppq_fort_m.f90) -- unrelated to the size of ep_data/eq_data,
         hence the norm_ prefix.  Required for any band without a table.
-    Ppq_table_NR, Ppq_table_ER : path, normgrid.NormInterpolator, or None
-        Precomputed normalization table for that band (built by
+    norm_epsabs : float or None
+        Same as `norm_epsrel` above, but the absolute-tolerance
+        counterpart.
+    Ppq_table_NR : path, normgrid.NormInterpolator, or None
+        Precomputed normalization table for the NR band (built by
         python/cli/normgrid.py for exactly this region), or a name registered in
-        python/cli/table_registry.json.  If given, Ppq_integral_NR/Ppq_integral_ER
-        interpolate it instead of running the quadrature.  Each table records which
-        PErecoil spectrum it was built with (normgrid's `perecoil`); construction
-        raises ValueError if that doesn't match this band's own PErecoil_fit_NR/ER
-        (or its absence), rather than silently normalizing a fitted-spectrum
-        density with a closed-form integral or vice versa
+        python/cli/table_registry.json.  If given, Ppq_integral_NR
+        interpolates it instead of running the quadrature.  The table
+        records which PErecoil spectrum it was built with (normgrid's
+        `perecoil`); construction raises ValueError if that doesn't
+        match this band's own PErecoil_fit_NR (or its absence), rather
+        than silently normalizing a fitted-spectrum density with a
+        closed-form integral or vice versa
         (adr/0002-normalization-tables-record-perecoil.md).
-    PErecoil_fit_NR, PErecoil_fit_ER : erecoil_fit.PErecoilFit
+    Ppq_table_ER : path, normgrid.NormInterpolator, or None
+        Same as `Ppq_table_NR` above, for the ER band.
+    PErecoil_fit_NR : erecoil_fit.PErecoilFit
         Required, no default: the true-recoil-energy spectrum for that
         band, same as every other physics parameter here (e.g. k/Z are
         still required for an ER-only fit) -- pass
@@ -161,6 +172,8 @@ class Ppq_compiled:
         issue); this constructor never can, for the adr/0012 reason above.
         A single bare name on both would wrongly imply they take the same
         thing.
+    PErecoil_fit_ER : erecoil_fit.PErecoilFit
+        Same as `PErecoil_fit_NR` above, for the ER band.
     prior_bounds : dict or None
         The MCMC prior's hard bounds, {param: (lo, hi)} for k (NR), V, p0,
         p10, q0, q10 (Z/eps may be given as their fixed values), flat --
@@ -168,7 +181,7 @@ class Ppq_compiled:
         arguments, since F0 is the one parameter that genuinely differs
         per band:
             {"V": (2.7, 3.3), ..., "k": (0.13, 0.22),
-             "F0_NR": (1e-5, 1), "F0_ER": (0.1, 0.35)}
+             "F0_NR": (1e-5, 1), "F0_ER": (0.01, 0.4)}
         Checked against every table given, assuming the prior also enforces
         p10 >= p0 and q10 >= q0; raises normgrid.PriorNotCoveredError if it
         reaches outside one.
