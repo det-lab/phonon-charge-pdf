@@ -264,3 +264,86 @@ Maximizing `log_prior + loglike(p)` together, as `neg_log_posterior` does, maxim
 that posterior instead of the likelihood alone: that's exactly what "maximum a
 posteriori" (MAP) means. There's no mathematical difference between "a penalty term
 added to help convergence" and "a prior".
+
+## Worked example: fitting the Ba-133 calibration-line simulation
+
+Continuing [the two simulations built in "Generating simulated events"](python-events.md#worked-example-a-ba-133-calibration-line)
+(`calib_events`, `calibration_ER`, `calib_ep_range`/`calib_eq_range`, and `full_band_events`,
+all built from the same `python/params/example_ba133_calib_line.toml`) — fit both the same
+way, in the full 2D `(Ep, Eq)` plane, as a pipeline validation: known-truth simulated data
+in, recovered parameters that should land back on the file's own values out.
+
+All four resolution parameters (`p0, p10, q0, q10`) float, but `p0`/`q0` (the resolution
+*floor*, at Erecoil = 0) get a Gaussian prior rather than a hard fix: a single calibration
+line mostly constrains the resolution *at that line* (`p10`/`q10`), the same way a real
+analysis gets `p0`/`q0` tightly from a separate "randoms" dataset (zero-energy noise
+triggers) and feeds that in as a prior, not from the calibration line fit itself — exactly
+the MAP pattern [above](#the-likelihood-function-step-3) (`P0_MEAN`/`P0_SIGMA`):
+
+```python
+import numpy as np
+import scipy.optimize
+from scipy.stats import norm
+import phonon_charge_pdf as pdf
+from phonon_charge_pdf import params
+from phonon_charge_pdf.erecoil_fit import CF252_BIEXPONENTIAL_NR
+
+p = params.load_params("python/params/example_ba133_calib_line.toml")
+ep_data, eq_data = calib_events["EP"].to_numpy(), calib_events["EQ"].to_numpy()
+
+# No Ppq_table_* here -- quadrature only, fine for a one-off validation fit
+# like this one (see "The parameter box" above for a table instead, for a
+# fit loop or MCMC that calls this many times); norm_epsrel/norm_epsabs
+# are required without one. calib_ep_range/calib_eq_range -- the same
+# narrower ROI the calibration simulation itself used, not the full
+# shared ep_range/eq_range.
+fit_pdf = pdf.Ppq_compiled(calib_ep_range, calib_eq_range, ep_data, eq_data,
+                      PErecoil_fit_NR=CF252_BIEXPONENTIAL_NR, PErecoil_fit_ER=calibration_ER,
+                      norm_epsrel=1e-4, norm_epsabs=1e-10)
+
+# p0/q0's prior: centered on this file's own (true) values, with a tight
+# sigma standing in for a real "randoms" measurement's own uncertainty.
+P0_MEAN, P0_SIGMA = p["p0"], 0.002
+Q0_MEAN, Q0_SIGMA = p["q0"], 0.01
+
+PARAM_NAMES = ("p0", "p10", "q0", "q10")
+FIXED = {name: p[name] for name in ("k", "Z", "F0_ER", "eps", "V")}
+
+def unpack(theta):
+    return dict(zip(PARAM_NAMES, theta), **FIXED)
+
+def neg_log_posterior(theta):
+    pt = unpack(theta)
+    if pt["p10"] < pt["p0"] or pt["q10"] < pt["q0"]:
+        return np.inf
+    log_prior = (norm.logpdf(pt["p0"], loc=P0_MEAN, scale=P0_SIGMA)
+                 + norm.logpdf(pt["q0"], loc=Q0_MEAN, scale=Q0_SIGMA))
+    loglike = np.sum(np.log(fit_pdf.Ppq_normalized_densities_ER(pt)))
+    return -(log_prior + loglike)
+
+BOUNDS = {"p0": (0.0129, 0.1155), "p10": (0.3, 0.6),
+          "q0": (0.0475, 0.4), "q10": (0.2, 0.4)}
+theta0 = [p[name] for name in PARAM_NAMES]   # start at the file's own (true) values
+fit_pdf.check_points(unpack(theta0))
+bounds = [BOUNDS[name] for name in PARAM_NAMES]
+result = scipy.optimize.minimize(neg_log_posterior, theta0, method="Powell", bounds=bounds)
+# result.x should land back close to theta0 -- that's the actual check here,
+# not any particular fitted value. With 20,000 simulated events this lands
+# within ~1% on p0/p10/q10 and ~4% on q0 -- ordinary statistical scatter
+# for this sample size, not a sign of a problem.
+```
+
+The broader `full_band_events` fit exercises the exact same machinery
+(`loglike`/`loglike_mixture` from the main walkthrough above) across the whole box instead
+of just the calibration line, with all of `k, F0_NR, F0_ER, V, p0, p10, q0, q10` free —
+again comparing recovered values against `p`'s own, rather than against real data, since
+what's being validated here is the pipeline, not a physics result.
+
+Both are fit directly in the full `(Ep, Eq)` plane deliberately — not by collapsing to
+separate 1D `Ep`/`Eq` marginal histograms and fitting those against some other,
+`N`/`Erecoil`-based resolution function. A 1D marginal fit's own best-fit `sigp`/`sigq`
+wouldn't exactly match this 2D fit's: the full model's resolution is evaluated inside the
+`N`/`Erecoil` integral at each point, not collapsed to the single effective value a 1D fit
+would recover (see [The resolution model](resolution-model.md)) — approximately right, but
+formally a different quantity, for no accuracy gained since this project's existing
+machinery already fits the full 2D plane directly.

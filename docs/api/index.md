@@ -1,15 +1,17 @@
 # Python API reference
 
 Everything below `phonon_charge_pdf` itself is called the same way: `import phonon_charge_pdf
-as pdf`, then `pdf.<name>`. `goodness_of_fit` and `erecoil_fit` are the two exceptions —
-namespaced submodules (`pdf.goodness_of_fit.<name>`, `phonon_charge_pdf.erecoil_fit.<name>`),
-not flattened to the top level, since each is a distinct workflow step from PDF
-evaluation/event generation. For a usage walkthrough rather than a bare signature list, see
-[Fitting](../fitting.md) and [Using MCMC to get errors](../mcmc.md) (`Ppq_compiled`),
-[Generating simulated events](../python-events.md) (`generate_events` and friends), or
+as pdf`, then `pdf.<name>`. `goodness_of_fit`, `erecoil_fit`, `erecoil_table`, and `params`
+are the exceptions — namespaced submodules (`pdf.goodness_of_fit.<name>`,
+`phonon_charge_pdf.erecoil_fit.<name>`, etc.), not flattened to the top level, since each is a
+distinct workflow step from PDF evaluation/event generation. For a usage walkthrough rather
+than a bare signature list, see [Fitting](../fitting.md) and
+[Using MCMC to get errors](../mcmc.md) (`Ppq_compiled`),
+[Generating simulated events](../python-events.md) (`generate_events` and friends),
 [Testing goodness of fit](../goodness-of-fit.md) (`goodness_of_fit.run_chisquare_test` and
 friends, including `goodness_of_fit.make_Ppq_densities_NR`/`ER`, which don't have a page of
-their own since nothing outside goodness-of-fit testing needs them). For
+their own since nothing outside goodness-of-fit testing needs them), or
+[Parameter files](../parameter-files.md) (`params.load_params`/`save_params`). For
 `Ppq_inspect_NR`/`ER`, see [Inspecting the integrand](../inspecting-the-integrand.md).
 
 `Ppq_compiled`'s `PErecoil_fit_NR`/`PErecoil_fit_ER` arguments are required and take a
@@ -61,3 +63,16 @@ rather than silently extrapolating).
         - check_fit_against_events
         - CF252_BIEXPONENTIAL_NR
         - CF252_BIEXPONENTIAL_ER
+
+::: phonon_charge_pdf.erecoil_table
+    options:
+      heading_level: 3
+      members:
+        - PErecoilTable
+
+::: phonon_charge_pdf.params
+    options:
+      heading_level: 3
+      members:
+        - load_params
+        - save_params

@@ -341,6 +341,34 @@ ks_wrong_continuum = check_fit_against_events(wrong_continuum, events_td)
 check("check_fit_against_events rejects a delta fit whose continuum shape is wrong (p < 0.01)",
      ks_wrong_continuum.pvalue < 0.01, detail=f"p={ks_wrong_continuum.pvalue}")
 
+# ---- PErecoilFit.sample() on a fit with e_line/w_line (issue #70): the
+# line previously contributed zero probability mass to sample()'s own
+# output, silently, even though it's correctly weighted in the PDF
+# (__call__/check_fit_against_events above). Round-trip self-consistency
+# is the actual regression guard: sample from fit_td, then check fit_td's
+# own check_fit_against_events (the same delta-vs-continuum KS split used
+# above) validates that sample -- exactly the property issue #70 broke. ----
+sampled_td = fit_td.sample(20000, np.random.default_rng(41))
+line_frac_sampled = float(np.mean(sampled_td == fit_td.e_line))
+check("PErecoilFit.sample() draws a nonzero fraction exactly at e_line",
+     line_frac_sampled > 0, detail=f"frac={line_frac_sampled}")
+check("PErecoilFit.sample()'s line fraction matches w_line within sampling noise",
+     abs(line_frac_sampled - fit_td.w_line) < 5.0 * np.sqrt(fit_td.w_line * (1 - fit_td.w_line) / 20000),
+     detail=f"got={line_frac_sampled} want={fit_td.w_line}")
+ks_sampled_td = check_fit_against_events(fit_td, sampled_td)
+check("PErecoilFit.sample() on a fit with e_line is self-consistent with its own PDF (p > 0.01)",
+     ks_sampled_td.pvalue > 0.01, detail=f"p={ks_sampled_td.pvalue}")
+
+# A pure delta-plus-flat-background fit (no exponential term at all --
+# a=[]/b=[]) used to crash sample() outright (np.max on a zero-size
+# array); the fix above guards it as 0.0 since there's no exponential
+# term's own scale to measure a grid from.
+pure_delta_bg = PErecoilFit(np.array([]), np.array([]), 1.0, erecoil_max=100.0,
+                           x0_off=200.0, w0_off=10.0, e_line=50.0, w_line=1.0)
+sampled_pure = pure_delta_bg.sample(100, np.random.default_rng(43))
+check("PErecoilFit.sample() works with no exponential term (a=[], b=[])",
+     len(sampled_pure) == 100)
+
 # --- bump term (adr/0019, ported from Cf-252 ER's own bump+step-floor
 # family) -- construction/validation, then a full fit against synthetic
 # data generated from a known truth.
@@ -543,6 +571,62 @@ check("PErecoilTable.perecoil_identity(): two tables built from the same fit/gri
 table_c = PErecoilTable.from_fit(CF252_BIEXPONENTIAL_ER, n_grid=201)
 check("PErecoilTable.perecoil_identity(): a different grid hashes differently",
      identity_a["sha256"] != table_c.perecoil_identity()["sha256"])
+
+# ---- Regression guard, generalized from issue #70's exact mistake:
+# _raw_density is called positionally with ~19 arguments at exactly one
+# call site (PErecoilFit.__call__), so a composable term added to
+# __init__/fortran_params/perecoil_identity but never threaded into that
+# one call silently has zero effect on the evaluated density -- exactly
+# how e_line/w_line's mass went missing from sample() (issue #70; that
+# term is a deliberate, documented EXCEPTION to this guard, checked
+# separately below, since a delta has no pointwise density __call__
+# could even represent). Doubling a term's own amplitude can't be
+# checked by comparing __call__ at one point directly: raw_norm, and so
+# every stored coefficient's scale, shifts too whenever ANY raw
+# amplitude changes. Checked instead as a RATIO against a reference
+# point far from every special feature -- that ratio only moves if the
+# term's own shape actually reaches __call__, not just the shared
+# rescale every amplitude change causes (if a term were dropped from
+# _raw_density's call the way e_line/w_line was from sample()'s, this
+# ratio would stay exactly constant as that term's amplitude changes,
+# since both the probe and the reference point would still be pure
+# continuum, rescaled by the same factor). ----
+from scipy.integrate import quad
+_regr_base = dict(a=[0.3], b=[20.0], C=0.5, erecoil_max=100.0,
+                  x0_off=90.0, w0_off=5.0,
+                  bump_amplitude=1.0, bump_onset=30.0, bump_offset=35.0,
+                  bump_edge_width=1.0, bump_decay_1=5.0, bump_decay_2=5.0,
+                  bump_decay_mix=0.5,
+                  gauss_amplitude=1.0, gauss_mu=60.0, gauss_sigma=2.0)
+_regr_reference_point = 1.0  # deep in the plain exponential tail, far from every add-on feature
+
+def _regr_build(**overrides):
+    kwargs = dict(_regr_base)
+    kwargs.update(overrides)
+    return PErecoilFit(**kwargs)
+
+def _regr_ratio(fit, probe):
+    return fit(probe) / fit(_regr_reference_point)
+
+for _label, _probe, _amp_name, _amp_lo, _amp_hi in [
+        ("bump", 32.0, "bump_amplitude", 1.0, 3.0),
+        ("gauss", 60.0, "gauss_amplitude", 1.0, 3.0)]:
+    _fit_lo = _regr_build(**{_amp_name: _amp_lo})
+    _fit_hi = _regr_build(**{_amp_name: _amp_hi})
+    _r_lo, _r_hi = _regr_ratio(_fit_lo, _probe), _regr_ratio(_fit_hi, _probe)
+    check(f"__call__ reflects a change to the {_label} term's own amplitude "
+         "(issue #70 regression guard, generalized)",
+         _r_hi > _r_lo * 1.1, detail=f"ratio at amplitude {_amp_lo}: {_r_lo!r}, at {_amp_hi}: {_r_hi!r}")
+
+# The deliberate exception: __call__'s own integral over [valid_min, valid_max]
+# must equal (1 - w_line), not 1, since __call__ structurally excludes the
+# delta's own point mass -- not a bug to "fix" the way issue #70 was, but a
+# property worth pinning explicitly so it isn't mistaken for one again.
+_fit_with_line = _regr_build(e_line=10.0, w_line=5.0)
+_continuum_integral, _ = quad(_fit_with_line, 0.0, 100.0, limit=200)
+check("__call__ deliberately excludes e_line/w_line's own mass from its integral",
+     abs(_continuum_integral - (1.0 - _fit_with_line.w_line)) < 1e-6,
+     detail=f"integral={_continuum_integral!r}, 1-w_line={1.0 - _fit_with_line.w_line!r}")
 
 print()
 if failures:

@@ -355,19 +355,41 @@ class Ppq_compiled:
         return kwargs
 
     def check_points(self, points):
-        """Raise normgrid.PriorNotCoveredError unless every point is inside
-        every table: e.g. the starting walker positions, {param: array} laid
-        out like prior_bounds (flat, F0_NR/F0_ER instead of a bare F0)."""
+        """Check a set of points against every table's own coverage.
+
+        Parameters
+        ----------
+        points : dict
+            {param: array}, laid out like `prior_bounds` (flat, F0_NR/
+            F0_ER instead of a bare F0) -- e.g. the starting walker
+            positions.
+
+        Raises
+        ------
+        normgrid.PriorNotCoveredError
+            Unless every point is inside every table given.
+        """
         for t in self._tables():
             t.check_points(self._band_view(points, t.band))
 
     def table_bounds(self):
-        """{param: (lo, hi)}: a single flat prior box every given table
-        covers, same shape as prior_bounds -- pass straight back in as
-        prior_bounds=table_bounds(), no reshaping needed. F0_NR/F0_ER are
-        each band's own box; a parameter the bands share (V, p0, p10, q0,
-        q10) is intersected across every table given (raises ValueError if
-        two tables' boxes for a shared parameter don't overlap at all)."""
+        """A single flat prior box every given table covers.
+
+        Returns
+        -------
+        dict
+            {param: (lo, hi)}, same shape as `prior_bounds` -- pass
+            straight back in as ``prior_bounds=table_bounds()``, no
+            reshaping needed. F0_NR/F0_ER are each band's own box; a
+            parameter the bands share (V, p0, p10, q0, q10) is
+            intersected across every table given.
+
+        Raises
+        ------
+        ValueError
+            If no table was given, or if two tables' boxes for a shared
+            parameter don't overlap at all.
+        """
         tables = self._tables()
         if not tables:
             raise ValueError("no table was given")
@@ -452,9 +474,21 @@ class Ppq_compiled:
     _NR_PARAMS = ("k", "Z", "F0", "eps", "V", "p0", "p10", "q0", "q10")
 
     def Ppq_integral_NR(self, params=None, **kwargs):
-        """Normalization: integral of Ppq_NR over this region. Accepts
-        either the flat params dict (adr/0006, F0_NR/F0_ER) or this band's
-        own keywords (k, Z, F0, eps, V, p0, p10, q0, q10) -- not both."""
+        """Normalization: integral of Ppq_NR over this region.
+
+        Parameters
+        ----------
+        params : dict, optional
+            The flat params dict (adr/0006, F0_NR/F0_ER) -- or pass this
+            band's own keywords (`k, Z, F0, eps, V, p0, p10, q0, q10`)
+            directly as `**kwargs` instead. Not both.
+        **kwargs
+            This band's own keywords, if `params` isn't given.
+
+        Returns
+        -------
+        float
+        """
         p = self._resolve_params(params, kwargs, "NR", self._NR_PARAMS)
         if self.Ppq_table_NR is not None:
             return self.Ppq_table_NR(**p)
@@ -475,9 +509,21 @@ class Ppq_compiled:
         return pdf_func(self.ep_data, self.eq_data)
 
     def Ppq_normalized_densities_NR(self, params=None, **kwargs):
-        """_Ppq_densities_NR(...) / Ppq_integral_NR(...), elementwise.
-        Accepts either the flat params dict (adr/0006) or this band's own
-        keywords -- not both."""
+        """The NR likelihood at the bound dataset: density / Ppq_integral_NR.
+
+        Parameters
+        ----------
+        params : dict, optional
+            The flat params dict (adr/0006) -- or pass this band's own
+            keywords directly as `**kwargs` instead. Not both.
+        **kwargs
+            This band's own keywords, if `params` isn't given.
+
+        Returns
+        -------
+        ndarray
+            One normalized density value per `(ep_data, eq_data)` event.
+        """
         p = self._resolve_params(params, kwargs, "NR", self._NR_PARAMS)
         return self._Ppq_densities_NR(**p) / self.Ppq_integral_NR(**p)
 
@@ -486,9 +532,21 @@ class Ppq_compiled:
     _ER_PARAMS = ("F0", "eps", "V", "p0", "p10", "q0", "q10")
 
     def Ppq_integral_ER(self, params=None, **kwargs):
-        """Normalization: integral of Ppq_ER over this region. Accepts
-        either the flat params dict (adr/0006, F0_NR/F0_ER) or this band's
-        own keywords (F0, eps, V, p0, p10, q0, q10) -- not both."""
+        """Normalization: integral of Ppq_ER over this region.
+
+        Parameters
+        ----------
+        params : dict, optional
+            The flat params dict (adr/0006, F0_NR/F0_ER) -- or pass this
+            band's own keywords (`F0, eps, V, p0, p10, q0, q10`) directly
+            as `**kwargs` instead. Not both.
+        **kwargs
+            This band's own keywords, if `params` isn't given.
+
+        Returns
+        -------
+        float
+        """
         p = self._resolve_params(params, kwargs, "ER", self._ER_PARAMS)
         if self.Ppq_table_ER is not None:
             return self.Ppq_table_ER(**p)
@@ -509,8 +567,20 @@ class Ppq_compiled:
         return pdf_func(self.ep_data, self.eq_data)
 
     def Ppq_normalized_densities_ER(self, params=None, **kwargs):
-        """_Ppq_densities_ER(...) / Ppq_integral_ER(...), elementwise.
-        Accepts either the flat params dict (adr/0006) or this band's own
-        keywords -- not both."""
+        """The ER likelihood at the bound dataset: density / Ppq_integral_ER.
+
+        Parameters
+        ----------
+        params : dict, optional
+            The flat params dict (adr/0006) -- or pass this band's own
+            keywords directly as `**kwargs` instead. Not both.
+        **kwargs
+            This band's own keywords, if `params` isn't given.
+
+        Returns
+        -------
+        ndarray
+            One normalized density value per `(ep_data, eq_data)` event.
+        """
         p = self._resolve_params(params, kwargs, "ER", self._ER_PARAMS)
         return self._Ppq_densities_ER(**p) / self.Ppq_integral_ER(**p)

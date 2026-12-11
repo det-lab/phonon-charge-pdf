@@ -16,7 +16,8 @@ for that.
 
 Public functions:
 * Y, Nbar_NR, Nbar_ER, sigp, sigq -- the ionization-yield, mean pair-count, and
-  phonon/ionization resolution models.
+  phonon/ionization resolution models. CALIB_LINE_KEV is the reference energy
+  (the Ba-133 calibration line, 10.37 keV) sigp/sigq's p10/q10 are defined at.
 * PErecoil_NR, PErecoil_ER -- the true-recoil-energy spectra (NR, ER).
 * Ppq_inspect_NR, Ppq_inspect_ER -- the full Ppq_NR/Ppq_ER value at (Ep, Eq),
   found by scanning for peak(s) in Erecoil and integrating each with
@@ -62,7 +63,7 @@ from scipy.optimize import curve_fit
 _CLI_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cli")
 
 __all__ = [
-    "Y", "Nbar_NR", "Nbar_ER", "sigp", "sigq", "PErecoil_NR", "PErecoil_ER",
+    "Y", "Nbar_NR", "Nbar_ER", "sigp", "sigq", "CALIB_LINE_KEV", "PErecoil_NR", "PErecoil_ER",
     "Ppq_inspect_NR", "Ppq_inspect_ER",
 ]
 
@@ -75,9 +76,26 @@ __all__ = [
 def Y(Erecoil,
       *,
       k, Z):
-    """The ionization yield, Lindhard model: Y(Erecoil) = k*g(eps_L) / (1 + k*g(eps_L)),
-    with eps_L = 11.5*Erecoil*Z**(-7/3) and g(eps_L) = 3*eps_L**0.15 + 0.7*eps_L**0.29 + eps_L.
-    Erecoil in keV; Z is the target's atomic number."""
+    """The ionization yield, Lindhard model.
+
+    ``Y(Erecoil) = k*g(eps_L) / (1 + k*g(eps_L))``, with
+    ``eps_L = 11.5*Erecoil*Z**(-7/3)`` and
+    ``g(eps_L) = 3*eps_L**0.15 + 0.7*eps_L**0.29 + eps_L``.
+
+    Parameters
+    ----------
+    Erecoil : float or array_like
+        True recoil energy, keV.
+    k : float
+        Lindhard k parameter.
+    Z : float
+        Target material's atomic number.
+
+    Returns
+    -------
+    float or ndarray
+        Ionization yield, dimensionless, in [0, 1).
+    """
     eps_L = 11.5 * np.absolute(Erecoil) * Z**(-7.0/3.0)
     g = 3.0*eps_L**0.15 + 0.7*eps_L**0.29 + eps_L
     return k*g / (1.0 + k*g)
@@ -87,17 +105,57 @@ def Nbar_NR(Erecoil,
             *,
             k, Z,
             eps):
-    """Mean number of e/h pairs produced by a nuclear recoil of energy
-    Erecoil (keV): the Lindhard yield Y(Erecoil, k=k, Z=Z) times Erecoil/eps."""
+    """Mean number of electron/hole pairs produced by a nuclear recoil.
+
+    ``Y(Erecoil, k=k, Z=Z) * Erecoil / eps``.
+
+    Parameters
+    ----------
+    Erecoil : float or array_like
+        True recoil energy, keV.
+    k : float
+        Lindhard k parameter, passed through to `Y`.
+    Z : float
+        Target material's atomic number, passed through to `Y`.
+    eps : float
+        Mean energy per electron/hole pair, keV.
+
+    Returns
+    -------
+    float or ndarray
+        Mean pair count.
+    """
     return Y(Erecoil, k=k, Z=Z)*Erecoil/eps
 
 
 def Nbar_ER(Erecoil,
             *,
             eps):
-    """Same as Nbar_NR but for the electron-recoil band (Y=1 everywhere, so
-    there's no k/Z to pass): Erecoil/eps."""
+    """Mean number of electron/hole pairs produced by an electron recoil.
+
+    Same as `Nbar_NR` but for the electron-recoil band (Y=1 everywhere, so
+    there's no k/Z to pass): ``Erecoil / eps``.
+
+    Parameters
+    ----------
+    Erecoil : float or array_like
+        True recoil energy, keV.
+    eps : float
+        Mean energy per electron/hole pair, keV.
+
+    Returns
+    -------
+    float or ndarray
+        Mean pair count.
+    """
     return Erecoil/eps
+
+
+# Reference energy (keV) sigp/sigq's resolution formula is anchored to --
+# p10/q10 are literally "sigma at this line": the Ba-133 calibration
+# line's true energy, not the round "10" the name abbreviates (adr/0022).
+# Must stay in sync with calib_line_keV in src/Ppq_fort_s.f90.
+CALIB_LINE_KEV = 10.37
 
 
 def sigp(Ep,
@@ -105,20 +163,62 @@ def sigp(Ep,
          eps,
          V,
          p0, p10):
-    """Phonon-energy resolution at measured phonon energy Ep (keV)."""
+    """Phonon-energy resolution at measured phonon energy Ep.
+
+    See [The resolution model](../resolution-model.md) for the derivation
+    and how this combines with `sigq` inside the full `(Ep, Eq)` likelihood.
+
+    Parameters
+    ----------
+    Ep : float or array_like
+        Measured phonon energy, keV.
+    eps : float
+        Mean energy per electron/hole pair, keV.
+    V : float
+        Detector bias voltage, V.
+    p0 : float
+        Phonon-resolution floor (sigma at Erecoil = 0), keV.
+    p10 : float
+        Phonon resolution at the Ba-133 calibration line (`CALIB_LINE_KEV`,
+        adr/0022), keV.
+
+    Returns
+    -------
+    float or ndarray
+        Phonon-energy resolution sigma, keV.
+    """
     e2pre = (p10**2 - p0**2)
     # The "1+" here matters: Ppq v1 omitted it (e2e = (Ep/(10*(V/eps/1000)))**2),
     # which changes the result -- don't drop it when touching this line.
-    e2e = (Ep/(10*(1+(V/eps/1000))))**2
+    e2e = (Ep/(CALIB_LINE_KEV*(1+(V/eps/1000))))**2
     return np.sqrt(p0**2+e2pre*e2e)
 
 
 def sigq(Eq,
          *,
          q0, q10):
-    """Ionization-energy resolution at measured charge energy Eq (keV)."""
+    """Ionization-energy resolution at measured charge energy Eq.
+
+    See [The resolution model](../resolution-model.md) for the derivation
+    and how this combines with `sigp` inside the full `(Ep, Eq)` likelihood.
+
+    Parameters
+    ----------
+    Eq : float or array_like
+        Measured charge/ionization energy, keV.
+    q0 : float
+        Charge-resolution floor (sigma at Erecoil = 0), keV.
+    q10 : float
+        Charge resolution at the Ba-133 calibration line (`CALIB_LINE_KEV`,
+        adr/0022), keV.
+
+    Returns
+    -------
+    float or ndarray
+        Charge-energy resolution sigma, keV.
+    """
     e2pre = (q10**2 - q0**2)
-    e2e = (Eq/10)**2
+    e2e = (Eq/CALIB_LINE_KEV)**2
     return np.sqrt(q0**2+e2pre*e2e)
 
 
@@ -128,8 +228,21 @@ _PNa, _PNb, _PNd = 0.53693208, 6.41515782, 23.71789286
 
 
 def PErecoil_NR(Erecoil):
-    """Probability density of the *true* recoil energy Erecoil (keV) for
-    neutron recoils: a two-component exponential mixture, zero for Erecoil < 0."""
+    """Probability density of the true recoil energy, for nuclear recoils.
+
+    A two-component exponential mixture (the Cf-252 neutron spectrum),
+    zero for Erecoil < 0.
+
+    Parameters
+    ----------
+    Erecoil : float or array_like
+        True recoil energy, keV.
+
+    Returns
+    -------
+    float or ndarray
+        Probability density, 1/keV.
+    """
     Erecoil = np.asarray(Erecoil)  # Convert input to a NumPy array
     result = np.where(Erecoil < 0, 0, _PNa * (1 / _PNb) * np.exp(-Erecoil / _PNb) + (1 - _PNa) * (1 / _PNd) * np.exp(-Erecoil / _PNd))
     return result
@@ -140,9 +253,21 @@ _PGa, _PGb, _PGd = 5.73211975e-01, 1.69520023e-01, 2.79552394e+02
 
 
 def PErecoil_ER(Erecoil):
-    """Probability density of the *true* recoil energy Erecoil (keV) for
-    electron recoils (Cf gammas): a two-component exponential mixture,
-    zero for Erecoil < 0."""
+    """Probability density of the true recoil energy, for electron recoils.
+
+    A two-component exponential mixture (the Cf-252 gamma spectrum), zero
+    for Erecoil < 0.
+
+    Parameters
+    ----------
+    Erecoil : float or array_like
+        True recoil energy, keV.
+
+    Returns
+    -------
+    float or ndarray
+        Probability density, 1/keV.
+    """
     Erecoil = np.asarray(Erecoil)  # Convert Erecoil to a NumPy array
     result = np.where(Erecoil < 0, 0, _PGa * (1 / _PGb) * np.exp(-Erecoil / _PGb) + (1 - _PGa) * (1 / _PGd) * np.exp(-Erecoil / _PGd))
     return result
@@ -235,9 +360,9 @@ def pq_N_integral(Erecoil, Ep, Eq, Nbar_val, F_val, *, eps, V, p0, p10, q0, q10)
     sigma_N    = np.sqrt(Nbar_val * F_val)
     norm_const = 1.0 / (2.0 * np.pi) ** 1.5
     sp0 = p0 ** 2
-    sp1 = (p10 ** 2 - p0 ** 2) / (10.0 * (1.0 + V / (eps * 1.0e3))) ** 2
+    sp1 = (p10 ** 2 - p0 ** 2) / (CALIB_LINE_KEV * (1.0 + V / (eps * 1.0e3))) ** 2
     sq0 = q0 ** 2
-    sq1 = (q10 ** 2 - q0 ** 2) / 100.0
+    sq1 = (q10 ** 2 - q0 ** 2) / CALIB_LINE_KEV ** 2
     EP_mean      = Erecoil + (V * 1.0e-3) * Nbar_val
     EQ_mean      = eps * Nbar_val
     sigp_mean_sq = sp0 + sp1 * EP_mean ** 2
@@ -307,42 +432,68 @@ def Ppq_inspect_NR(Ep, Eq,
               q0, q10,
               erecoil_step,
               PErecoil):
-    """The full NR PDF value Ppq_NR(Ep, Eq), found by scanning a uniform Erecoil
-    grid (step `erecoil_step`, in keV) for the Gaussian-in-N exponent's peak
-    and integrating pq_given_Erecoil_NR around it with scipy.integrate.quad -- the
+    """The full NR PDF value Ppq_NR(Ep, Eq).
+
+    Found by scanning a uniform Erecoil grid (step `erecoil_step`, in keV)
+    for the Gaussian-in-N exponent's peak and integrating
+    `pq_given_Erecoil_NR` around it with `scipy.integrate.quad` -- the
     slow, brute-force reference this package's event_generator.py and
     the compiled Fortran Ppq_NR are cross-checked against (see
     test/python/test_chisquare_ppqn.py, test_PpqFort.py). Never use this
-    in a fit/MCMC inner loop; use Ppq_compiled for that.
-
-    `erecoil_step` sets both this function's own scan (above, a rough
-    starting guess for where the peak is) and the finer scan integrate_inspect
-    runs next to locate the integration windows handed to quad (see its
-    docstring) -- pick it well under your narrowest expected peak width, the
-    same reasoning behind quad's own `points=` argument (see
-    test/python/quad_breakpoints_demo.py): a peak narrower than erecoil_step
-    can fall entirely between grid points and be missed.
-
-    PErecoil : the true-recoil-energy spectrum, required, no default
-    (adr/0011; see pq_given_Erecoil_NR). When it has an erecoil_range (an
-    erecoil_table.PErecoilTable does), this function's own scan and
-    integrate_inspect's window are both clipped to it, and integrate_inspect
-    raises normgrid.OutOfBoxError rather than silently truncating if the
-    integrand still needs more room than the table's edge allows.
-
-    Returns a dict:
-      value, value_err : the PDF value and its quadrature error.
-      erecoil_scan_grid, erecoil_scan_integrand : the Erecoil scan arrays.
-      peaks : one dict per located peak, with "minx"/"maxx" (the
-        integration window), "integral"/"integral_err" (that peak's own
-        quad result), and "width"/"Erecoil_peak"/"integrand_max" from a Gaussian
-        fit (nan if the fit didn't converge).
-    Usage to just get the value: Ppq_inspect_NR(...)["value"].
+    in a fit/MCMC inner loop; use `Ppq_compiled` for that.
 
     WARNING: the peak search only works if your peaks have a width
     greater than ~0.1 keV, which holds for all reasonable CDMS
     parameters; its advantage over an exact minimizer is that it never
     fails to find *a* peak (an exact minimizer sometimes does).
+
+    Parameters
+    ----------
+    Ep, Eq : float
+        Measured phonon/charge energy, keV.
+    k, Z : float
+        Lindhard model parameters, passed to `Nbar_NR`/`Y`.
+    F0 : float
+        Fano factor. Must be nonzero.
+    eps : float
+        Mean energy per electron/hole pair, keV.
+    V : float
+        Detector bias voltage, V.
+    p0, p10 : float
+        Phonon-resolution parameters, passed to `sigp`.
+    q0, q10 : float
+        Charge-resolution parameters, passed to `sigq`.
+    erecoil_step : float
+        Erecoil grid spacing, keV, for both this function's own scan (a
+        rough starting guess for where the peak is) and the finer scan
+        `integrate_inspect` runs next to locate the integration windows
+        handed to `quad` (see its docstring). Pick it well under your
+        narrowest expected peak width, the same reasoning behind quad's
+        own `points=` argument (see test/python/quad_breakpoints_demo.py):
+        a peak narrower than `erecoil_step` can fall entirely between grid
+        points and be missed.
+    PErecoil : callable
+        The true-recoil-energy spectrum, required, no default (adr/0011;
+        see `pq_given_Erecoil_NR`) -- e.g.
+        `erecoil_fit.CF252_BIEXPONENTIAL_NR` or an
+        `erecoil_table.PErecoilTable`. When it has an `erecoil_range` (a
+        `PErecoilTable` does), this function's own scan and
+        `integrate_inspect`'s window are both clipped to it, and
+        `integrate_inspect` raises `normgrid.OutOfBoxError` rather than
+        silently truncating if the integrand still needs more room than
+        the table's edge allows.
+
+    Returns
+    -------
+    dict
+        ``value``, ``value_err`` : the PDF value and its quadrature error.
+        ``erecoil_scan_grid``, ``erecoil_scan_integrand`` : the Erecoil scan
+        arrays. ``peaks`` : one dict per located peak, with
+        ``minx``/``maxx`` (the integration window),
+        ``integral``/``integral_err`` (that peak's own quad result), and
+        ``width``/``Erecoil_peak``/``integrand_max`` from a Gaussian fit
+        (nan if the fit didn't converge). Usage to just get the value:
+        ``Ppq_inspect_NR(...)["value"]``.
     """
     if F0 == 0:
         raise ValueError("Fano factor F(Erecoil) = F0 is zero for all Erecoil")
@@ -670,15 +821,45 @@ def Ppq_inspect_ER(Ep, Eq,
               q0, q10,
               erecoil_step,
               PErecoil):
-    """The full ER PDF value Ppq_ER(Ep, Eq) -- the ER counterpart of
-    Ppq_inspect_NR (see its docstring for the method, return shape, the
-    "never use this in a fit/MCMC loop" caveat, and what PErecoil
-    is for). `erecoil_step` (keV) should be scanned finer than the
-    narrowest expected peak: ER peaks can be as narrow as the zero-energy
-    ionization resolution q0 (~0.06 keV for typical CDMS parameters), so
-    e.g. erecoil_step=0.005 is finer than the 0.01 keV grid the Fortran
-    Ppq_ER integrates on. Usage to just get the value:
-    Ppq_inspect_ER(...)["value"].
+    """The full ER PDF value Ppq_ER(Ep, Eq).
+
+    The ER counterpart of `Ppq_inspect_NR` (see its docstring for the
+    method, return shape, and the "never use this in a fit/MCMC loop"
+    caveat) -- no `k`/`Z` here, since Y=1 everywhere for electron recoils.
+
+    Parameters
+    ----------
+    Ep, Eq : float
+        Measured phonon/charge energy, keV.
+    F0 : float
+        Fano factor. Must be nonzero.
+    eps : float
+        Mean energy per electron/hole pair, keV.
+    V : float
+        Detector bias voltage, V.
+    p0, p10 : float
+        Phonon-resolution parameters, passed to `sigp`.
+    q0, q10 : float
+        Charge-resolution parameters, passed to `sigq`.
+    erecoil_step : float
+        Erecoil grid spacing, keV -- see `Ppq_inspect_NR`. Should be
+        scanned finer than the narrowest expected peak: ER peaks can be as
+        narrow as the zero-energy ionization resolution q0 (~0.06 keV for
+        typical CDMS parameters), so e.g. ``erecoil_step=0.005`` is finer
+        than the 0.01 keV grid the Fortran Ppq_ER integrates on.
+    PErecoil : callable
+        The true-recoil-energy spectrum, required, no default -- see
+        `Ppq_inspect_NR`.
+
+    Returns
+    -------
+    dict
+        Same shape as `Ppq_inspect_NR`'s return value. Usage to just get
+        the value: ``Ppq_inspect_ER(...)["value"]``.
+
+    See Also
+    --------
+    Ppq_inspect_NR
     """
     if F0 == 0:
         raise ValueError("Fano factor F(Erecoil) = F0 is zero for all Erecoil")

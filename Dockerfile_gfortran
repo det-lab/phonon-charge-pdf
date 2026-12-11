@@ -38,9 +38,12 @@ RUN apt-get update && apt-get install -y \
 # unlike numpy/scipy/pandas above. Matches the same packages
 # environment.yaml installs for the ifx/flang containers. h5py is for
 # the precomputed normalization tables (python/cli/normgrid.py), pooch
-# for fetching the published ones (python/cli/normtables.py).
+# for fetching the published ones (python/cli/normtables.py). tomli_w is
+# for python/params.py's flat TOML parameter files (adr/0023) --
+# write-only, no stdlib equivalent; reading uses stdlib tomllib (this
+# image's python3 is >= 3.11).
 RUN pip install --break-system-packages --no-cache-dir \
-    matplotlib equibin lintsampler h5py pooch
+    matplotlib equibin lintsampler h5py pooch tomli_w
 
 # Set up working directory
 WORKDIR /app
