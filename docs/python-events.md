@@ -64,32 +64,33 @@ like.
 ```python
 import phonon_charge_pdf as pdf
 from phonon_charge_pdf import params
-from phonon_charge_pdf.erecoil_fit import PErecoilFit, CF252_BIEXPONENTIAL_NR, CF252_BIEXPONENTIAL_ER
+from phonon_charge_pdf.erecoil_fit import (PErecoilFit, TurnOff, DeltaLine,
+                                           CF252_BIEXPONENTIAL_NR, CF252_BIEXPONENTIAL_ER)
 
 p = params.load_params("python/params/example_ba133_calib_line.toml")  # see "Parameter files"
 
-# An exact delta line at 10.37 keV (e_line/w_line, adr/0018) plus a
-# flat, low background (random coincidences) -- what a real Ba-133
+# An exact delta line at 10.37 keV (DeltaLine, adr/0018) plus a flat,
+# low background (random coincidences) -- what a real Ba-133
 # calibration run looks like close up. generate_events' sampling
-# (PErecoilFit.sample()) handles e_line/w_line directly: it draws which
-# share of events come from the line (Binomial(n, w_line) -- w_line is
+# (PErecoilFit.sample()) handles a DeltaLine directly: it draws which
+# share of events come from the line (Binomial(n, weight) -- weight is
 # already this fit's own normalized line probability) and returns
-# exactly e_line for those, delegating only the continuum's share to the
-# usual grid-evaluated table. (Before this, sample() silently dropped
-# the line's entire probability mass, since a Dirac delta has no
-# pointwise density value for the table-building grid evaluation to
-# pick up -- issue #70, fixed alongside this worked example.) C!=0
-# requires a turn-off (x0_off/w0_off, adr/0018); x0_off=2*erecoil_max,
-# w0_off=0.1*erecoil_max keeps nearly all the generated events within
+# exactly its energy for those, delegating only the continuum's share to
+# the usual grid-evaluated table. (Before this, sample() silently
+# dropped the line's entire probability mass, since a Dirac delta has
+# no pointwise density value for the table-building grid evaluation to
+# pick up -- issue #70, fixed alongside this worked example.) floor!=0
+# requires a turn-off (TurnOff, adr/0018); cutoff=2*erecoil_max,
+# width=0.1*erecoil_max keeps nearly all the generated events within
 # [0, erecoil_max] (the same convention this module's own fit_*
-# functions use for their own turn-offs). a/b: a single, deliberately
-# negligible exponential term (1e-30 amplitude) instead of the empty
-# arrays the pure flat-plus-line case would otherwise need.
+# functions use for their own turn-offs). amplitudes/decay_lengths: a
+# single, deliberately negligible exponential term (1e-30 amplitude)
+# instead of the empty arrays the pure flat-plus-line case would
+# otherwise need.
 calibration_ER = PErecoilFit(
-    a=[1e-30], b=[10.0], C=1.0e-3,
+    [1e-30], [10.0], 1.0e-3,
     erecoil_max=40.0, valid_min=0.0, valid_max=40.0,
-    x0_off=80.0, w0_off=4.0,
-    e_line=10.37, w_line=0.2,
+    terms=[TurnOff(80.0, 4.0), DeltaLine(10.37, 0.2)],
     calibration_source="Ba-133 (simulated)",
     source="docs worked example -- not a real detector fit",
 )
