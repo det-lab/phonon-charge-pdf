@@ -26,8 +26,9 @@ inside a table and checked on every call.
   **never extrapolates** — a query outside the table's box kills the process with
   `OutOfBoxError` (adr/0017: uncatchable, not a Python exception), so keep
   the MCMC prior inside the box (see [Fits and MCMC with the tables](#fits-and-mcmc-with-the-tables)
-  below; default box: `k` 0.13–0.22, `F0` 1e-5–1 (ER: 0.1–0.35, bracketing the effective
-  low-field electron-recoil Fano factor of ~0.2–0.3), `V` 2.7–3.3, `p0` 0.0128–0.1156 and
+  below; default box: `k` 0.13–0.22, `F0` 1e-5–1 (ER: 0.01–0.4 -- wider than the ~0.2–0.3
+  effective low-field electron-recoil Fano factor it brackets, since fits keep driving
+  `F0_ER` low and landing on a tighter box's edge), `V` 2.7–3.3, `p0` 0.0128–0.1156 and
   `q0` 0.0474–0.4 (the ±4σ range of Gaussian priors centred on 0.0642 and 0.2372 with a 20%
   1σ width, `q0` capped at the maximum `q10`), `dp = p10-p0` 0.18–0.59 and `dq = q10-q0`
   0–0.353 (from `p10` 0.3–0.6, `q10` 0.2–0.4); for a different one, rebuild with `BOX=`,
@@ -61,7 +62,18 @@ python python/cli/normgrid.py run --spec held_NR.json --out res_held.txt
 # combine into one HDF5 file and check it against the held-out points
 python python/cli/normgrid.py merge --spec spec_NR.json --results 'res_*.txt' --out norm_NR.h5
 python python/cli/normgrid.py validate --table norm_NR.h5 --heldout-spec held_NR.json --results res_held.txt
+
+# what's actually in a table file: band, box, node counts, ep_range/eq_range, fixed
+# Z/eps, epsrel/epsabs, the PErecoil spectrum it was built against (closed_form, or a
+# fit's own detector/calibration_source/sha256), achieved error_estimate, and build
+# provenance (library_version, git_commit, created, n_missing) -- as JSON
+python python/cli/normgrid.py inspect norm_NR.h5
 ```
+
+`inspect` reads only the file's attrs and node coordinates, never the (possibly large)
+`values` array, and needs no Fortran library loaded -- unlike actually querying the table.
+The same information is available from Python without the CLI as
+`normgrid.NormInterpolator.describe("norm_NR.h5")`.
 
 **On a Slurm cluster** use the **ifx (or flang) container, not gfortran** — gfortran runs
 the band integrals ~25x slower — via `table_building/slurm/normgrid.sbatch`, a job-array template (one

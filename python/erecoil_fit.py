@@ -146,7 +146,7 @@ KstestResult = collections.namedtuple("KstestResult", ["statistic", "pvalue"])
 __all__ = ["PErecoilFit", "TurnOn", "TurnOff", "DeltaLine", "Bump", "GaussLine",
           "fit_sum_of_exponentials", "fit_turnon_times_sum_of_exponentials",
           "fit_turnoff_const_plus_delta", "fit_sum_of_exponentials_plus_bump",
-          "check_fit_against_events", "FAMILY_FORMULAS", "load_fit",
+          "check_fit_against_events", "FAMILY_FORMULAS", "list_fits", "load_fit",
           "CF252_BIEXPONENTIAL_NR", "CF252_BIEXPONENTIAL_ER"]
 
 _PYTHON_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -883,12 +883,21 @@ class PErecoilFit:
         return self
 
 
+def list_fits():
+    """The registry names load_fit() accepts: every <detector>_<band>_
+    <short source tag> stem under this project's own committed
+    python/erecoil_fits/*.json (e.g. "432_ER_Ba"), sorted."""
+    return sorted(name[:-len(".json")] for name in os.listdir(_ERECOIL_FITS_DIR)
+                 if name.endswith(".json"))
+
+
 def load_fit(name_or_path):
     """Load a PErecoilFit by registry name (resolved against this
     project's own committed python/erecoil_fits/<name>.json, e.g.
     load_fit("432_ER_Ba") -- same <detector>_<band>_<short source tag>
-    naming convention erecoil_tables/ already uses) or an explicit path
-    to any JSON file in the same perecoil_identity()-plus-band shape.
+    naming convention erecoil_tables/ already uses; see list_fits() for
+    the available names) or an explicit path to any JSON file in the
+    same perecoil_identity()-plus-band shape.
 
     One name, one file, one PErecoilFit either way -- usable directly for
     integration (fit.fortran_params -> PErecoil_fit_register) and, via

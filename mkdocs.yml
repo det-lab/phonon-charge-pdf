@@ -70,3 +70,10 @@ plugins:
             merge_init_into_class: true
             separate_signature: true
             line_length: 60
+            # Default filters only hide single-underscore _private names, not
+            # dunders -- __call__ is real public API (fit(x)/table(x)), but
+            # __reduce__ is pickle's own hook, never typed by a user, so it's
+            # excluded by name rather than hiding dunders generally.
+            filters:
+              - "!^_[^_]"
+              - "!^__reduce__$"

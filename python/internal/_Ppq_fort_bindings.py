@@ -680,7 +680,9 @@ class Ppq_densities:
         self.PErecoil_fit_ER, self.er_table_handle = _load_erecoil_fit(PErecoil_fit_ER, "ER")
 
     def __reduce__(self):
-        """adr/0008 item 1: fail loudly, not slowly -- same as
+        """Never called directly -- pickle calls this automatically, the
+        same way it would when a multiprocessing/MPI pool tries to ship
+        this object to a worker. Same reasoning as
         Ppq_compiled.__reduce__ (python/Ppq_fort.py); see its docstring."""
         raise TypeError(
             "Ppq_densities holds the registered tables; don't pass it to a pool. "
