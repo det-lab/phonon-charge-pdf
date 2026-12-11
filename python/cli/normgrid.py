@@ -91,8 +91,10 @@ DEFAULT_FIXED = {"Z": 32.0, "eps": 3.0e-3}
 # Per-band changes to DEFAULT_BOX.  ER: the effective electron-recoil Fano
 # factor at the low fields these detectors run at is ~0.2-0.3 (CDMSlite:
 # 0.21-0.29), above the literature 0.13, so the ER box brackets that instead
-# of the NR box's 1e-5..1.
-PDF_BOX_OVERRIDES = {"ER": {"F0": (0.1, 0.35)}}
+# of the NR box's 1e-5..1.  Widened to 0.01..0.4 (from 0.1..0.35): fits keep
+# driving F0_ER low and landing on the old box's edge, so this gives the fit
+# room to show whether there's a real floor or it's just misbehaving.
+PDF_BOX_OVERRIDES = {"ER": {"F0": (0.01, 0.4)}}
 
 
 def default_box(band):
@@ -690,6 +692,47 @@ class NormInterpolator:
                        fixed=json.loads(f.attrs["fixed_json"]), source=path,
                        perecoil=json.loads(f.attrs["perecoil_json"]))
 
+    @classmethod
+    def describe(cls, path):
+        """A dict summarizing a built table's own HDF5 file without the
+        cost of loading and Chebyshev-fitting its (possibly large) values
+        array: band, the box it covers and how many nodes per axis,
+        ep_range/eq_range, fixed parameters (Z/eps), the integration
+        tolerance it was built with (epsrel/epsabs), which PErecoil
+        spectrum it was built against (closed_form, or a fit's own
+        detector/calibration_source/sha256 -- see perecoil_json), the
+        worst achieved error_estimate (the Gauss-Legendre doubling
+        residual merge() records -- a numerical-convergence diagnostic,
+        not a statistical uncertainty on the PErecoil model; see merge()'s
+        own comment), and build provenance (library_version, git_commit,
+        created, n_missing at merge time).  Needs no Fortran library
+        loaded, unlike actually querying the table."""
+        h5py = _h5py()
+        with h5py.File(path, "r") as f:
+            spec = json.loads(f.attrs["spec_json"])
+            axes = json.loads(f.attrs["axes"])
+            errs = f["error_estimate"][:]
+            return {
+                "path": path,
+                "format_version": int(f.attrs.get("format_version", 1)),
+                "band": str(f.attrs["band"]),
+                "axes": axes,
+                "box": {a: (float(f["nodes"][a][0]), float(f["nodes"][a][-1])) for a in axes},
+                "n_nodes": {a: len(f["nodes"][a]) for a in axes},
+                "ep_range": tuple(float(x) for x in f.attrs["ep_range"]),
+                "eq_range": tuple(float(x) for x in f.attrs["eq_range"]),
+                "fixed": json.loads(f.attrs["fixed_json"]),
+                "epsrel": spec.get("epsrel"),
+                "epsabs": spec.get("epsabs"),
+                "perecoil": json.loads(f.attrs["perecoil_json"]),
+                "max_error_estimate": (float(np.nanmax(np.abs(errs)))
+                                       if np.any(~np.isnan(errs)) else float("nan")),
+                "n_missing": int(f.attrs.get("n_missing", 0)),
+                "library_version": str(f.attrs.get("library_version", "")),
+                "git_commit": str(f.attrs.get("git_commit", "")),
+                "created": str(f.attrs.get("created", "")),
+            }
+
     def _coords(self, k, Z, F0, eps, V, p0, p10, q0, q10):
         for name, given in (("Z", Z), ("eps", eps)):
             if given is not None and name in self.fixed and abs(given - self.fixed[name]) > 1e-12 * max(1.0, abs(given)):
@@ -1045,18 +1088,21 @@ def _parse_kv_ints(items):
 def _perecoil_from_fit_json(path):
     """None -> closed form; else build an erecoil_fit.PErecoilFit from the
     small JSON file at `path` -- {"a": [...], "b": [...], "C": ...,
-    "erecoil_max": ..., "family": "sum_of_exponentials_plus_const",
-    "detector": "", "calibration_source": "", "source": "", "valid_min":
-    ..., "valid_max": ...} (family/detector/calibration_source/source/
-    valid_min/valid_max optional; "x_on"/"w_on" also optional, required
-    only if "family" is "turnon_times_sum_of_exponentials_plus_const" --
-    see adr/0016-perecoil-valid-region-and-turnon-family.md; "x0_off"/
-    "w0_off" (a turn-off, required together if "C" is non-zero),
-    "e_line"/"w_line" (a single monoenergetic line, required together),
-    the seven "bump_..." fields (an erf-windowed two-exponential bump,
-    required together -- adr/0019), and the three "gauss_..." fields (a
-    Gaussian line, required together -- adr/0020) are independent
-    optional additions on top -- see adr/0018) -- and return its own
+    "erecoil_max": ..., "detector": "", "calibration_source": "",
+    "source": "", "valid_min": ..., "valid_max": ...}
+    (detector/calibration_source/source/valid_min/valid_max optional;
+    "x_on"/"w_on" also optional -- built into a `erecoil_fit.TurnOn` term,
+    which is what makes the resulting fit's own `family` read as
+    turnon_times_sum_of_exponentials_plus_const, see
+    adr/0016-perecoil-valid-region-and-turnon-family.md; "x0_off"/
+    "w0_off" (a turn-off, built into a `TurnOff` term, required together
+    if "C" is non-zero), "e_line"/"w_line" (a single monoenergetic line,
+    built into a `DeltaLine` term, required together), the seven
+    "bump_..." fields (an erf-windowed two-exponential bump, built into
+    a `Bump` term, required together -- adr/0019), and the three
+    "gauss_..." fields (a Gaussian line, built into a `GaussLine` term,
+    required together -- adr/0020) are independent optional additions
+    on top -- see adr/0018) -- and return its own
     perecoil_identity(), plus `fit_json_path`/`fit_json` (adr/0014): the
     path exactly as given here, and the JSON file's parsed contents,
     verbatim (raw a/b/C, erecoil_max, metadata) -- so a table built from
@@ -1078,16 +1124,26 @@ def _perecoil_from_fit_json(path):
     if path is None:
         return {"kind": "closed_form"}
     sys.path.insert(0, _PYTHON_DIR)
-    from erecoil_fit import PErecoilFit
+    from erecoil_fit import PErecoilFit, TurnOn, TurnOff, DeltaLine, Bump, GaussLine
     with open(path) as f:
         spec = json.load(f)
-    kwargs = {k: spec[k] for k in ("detector", "calibration_source", "source", "family", "band",
-                                  "valid_min", "valid_max", "x_on", "w_on",
-                                  "x0_off", "w0_off", "e_line", "w_line",
-                                  "bump_amplitude", "bump_onset", "bump_offset", "bump_edge_width",
-                                  "bump_decay_1", "bump_decay_2", "bump_decay_mix",
-                                  "gauss_amplitude", "gauss_mu", "gauss_sigma") if k in spec}
-    fit = PErecoilFit(spec["a"], spec["b"], spec["C"], erecoil_max=spec["erecoil_max"], **kwargs)
+    kwargs = {k: spec[k] for k in ("detector", "calibration_source", "source", "band",
+                                  "valid_min", "valid_max") if k in spec}
+    terms = []
+    if "x_on" in spec:
+        terms.append(TurnOn(spec["x_on"], spec["w_on"]))
+    if "x0_off" in spec:
+        terms.append(TurnOff(spec["x0_off"], spec["w0_off"]))
+    if "e_line" in spec:
+        terms.append(DeltaLine(spec["e_line"], spec["w_line"]))
+    if "bump_amplitude" in spec:
+        terms.append(Bump(spec["bump_amplitude"], spec["bump_onset"], spec["bump_offset"],
+                          spec["bump_edge_width"], spec["bump_decay_1"], spec["bump_decay_2"],
+                          spec["bump_decay_mix"]))
+    if "gauss_amplitude" in spec:
+        terms.append(GaussLine(spec["gauss_amplitude"], spec["gauss_mu"], spec["gauss_sigma"]))
+    fit = PErecoilFit(spec["a"], spec["b"], spec["C"], erecoil_max=spec["erecoil_max"],
+                      terms=terms, **kwargs)
     return {**fit.perecoil_identity(), "fit_json_path": str(path), "fit_json": spec}
 
 
@@ -1173,6 +1229,9 @@ def main(argv=None):
     p.add_argument("table", help="an .h5 normalization table built with --perecoil-fit-json")
     p.add_argument("out", help="path to write the recovered fit JSON to")
 
+    p = sub.add_parser("inspect", help="print a built table's band, box, PErecoil fit, and provenance")
+    p.add_argument("table", help="an .h5 normalization table")
+
     a = ap.parse_args(argv)
     expand = lambda pats: sorted({f for pat in pats for f in (glob.glob(pat) or [pat])})
 
@@ -1217,6 +1276,8 @@ def main(argv=None):
     elif a.cmd == "export-fit-json":
         export_fit_json(a.table, a.out)
         print(f"wrote {a.out}")
+    elif a.cmd == "inspect":
+        print(json.dumps(NormInterpolator.describe(a.table), indent=2))
 
 
 if __name__ == "__main__":

@@ -129,8 +129,23 @@ class PErecoilTable:
         2 points.
     counts : array_like
         Non-negative counts/density at each `erecoil` point, same shape.
-    detector, band, calibration_source, source_file, provenance, source : str, optional
-        Provenance metadata, not used in evaluation.
+    detector : str, optional
+        Which physical detector this table describes. Not used in evaluation.
+    band : str, optional
+        Which band ("NR" or "ER") this table describes. Not used in evaluation.
+    calibration_source : str, optional
+        What calibration data/line this table was derived from. Not
+        used in evaluation.
+    source_file : str, optional
+        Path to the raw data file this table was built from. Not used
+        in evaluation.
+    provenance : str, optional
+        Free-text note on how this table was produced (e.g. which
+        script/command built it). Not used in evaluation.
+    source : str, optional
+        Human-readable label for this table, used in diagnostic/error
+        messages (defaults to "(in memory)" if empty). Not used in
+        evaluation.
 
     Notes
     -----
@@ -298,8 +313,17 @@ class PErecoilTable:
             `from_fit`, a plain function has no valid_min/valid_max of its
             own to derive one from) and should be fine enough to resolve
             the narrowest feature `pdf` has.
-        detector, band, calibration_source, source : str, optional
-            Provenance metadata, not used in evaluation.
+        detector : str, optional
+            Which physical detector this table describes. Not used in evaluation.
+        band : str, optional
+            Which band ("NR" or "ER") this table describes. Not used in evaluation.
+        calibration_source : str, optional
+            What calibration data/line this table was derived from. Not
+            used in evaluation.
+        source : str, optional
+            Human-readable label for this table, used in diagnostic/error
+            messages (defaults to "(in memory)" if empty). Not used in
+            evaluation.
 
         Returns
         -------

@@ -86,6 +86,7 @@ from erecoil_fit import CF252_BIEXPONENTIAL_NR, CF252_BIEXPONENTIAL_ER
 
 CF252_KW = dict(PErecoil_fit_NR=CF252_BIEXPONENTIAL_NR, PErecoil_fit_ER=CF252_BIEXPONENTIAL_ER)
 EP_RANGE, EQ_RANGE = {EP_RANGE!r}, {EQ_RANGE!r}
+er_f0_lo, er_f0_hi = ng.default_box("ER")["F0"]
 
 def fake_table(band):
     axes = ng.BAND_AXES[band]
@@ -117,7 +118,7 @@ def _check_fatal(name, proc, *required_substrings):
     check(name, ok, detail=f"returncode={proc.returncode!r} stdout={proc.stdout!r} stderr={proc.stderr[-300:]!r}")
 
 
-proc = _run_fatal_check('make(prior_bounds=dict(prior, F0_ER=(0.05, 0.3)))\nprint("REACHED_THE_END")\n')
+proc = _run_fatal_check('make(prior_bounds=dict(prior, F0_ER=(er_f0_lo / 2, 0.3)))\nprint("REACHED_THE_END")\n')
 _check_fatal("ER F0 below the ER box fails, naming the ER table (adr/0017)", proc, "ER table", "F0")
 
 proc = _run_fatal_check('make(prior_bounds=dict(prior, V=(2.5, 4.0)))\nprint("REACHED_THE_END")\n')
@@ -129,7 +130,7 @@ check("prior_bounds without a table is an error",
 pdf = make()
 tb = pdf.table_bounds()
 check("table_bounds: flat dict with F0_NR/F0_ER", "k" in tb and "F0_NR" in tb and "F0_ER" in tb
-      and np.allclose(tb["F0_ER"], (0.1, 0.35)))
+      and np.allclose(tb["F0_ER"], ng.default_box("ER")["F0"]))
 make(prior_bounds=tb)
 check("table_bounds used directly as prior_bounds passes (no reshaping)", True)
 
@@ -162,7 +163,7 @@ walkers["q10"] = np.maximum(rng.uniform(0.2, 0.4, n), walkers["q0"])
 walkers["k"] = rng.uniform(0.13, 0.22, n)
 walkers["F0_NR"] = rng.uniform(1e-5, 1.0, n)
 walkers["F0_ER"] = rng.uniform(0.15, 0.3, n)
-walkers["F0_ER"][5] = 0.5
+walkers["F0_ER"][5] = er_f0_hi + 0.1
 pdf.check_points(walkers)
 print("REACHED_THE_END")
 """)

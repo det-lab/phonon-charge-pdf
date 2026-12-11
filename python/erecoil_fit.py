@@ -39,7 +39,7 @@ rather than being new family strings of their own -- `family` still means
 exactly what it meant before (whether the rising turn-on is present); the
 two pieces below are independent, optional additions on top:
 
-    a turn-off on the constant floor C (x0_off, w0_off): multiplies C
+    a turn-off on the constant floor C (TurnOff: cutoff, width): multiplies C
     alone by 0.5*(1 - erf((Erecoil-x0_off)/w0_off)) -- the same erf-based
     step used for the rising turn-on, falling instead of rising. A
     non-zero C with no turn-off is never registered (PErecoilFit's own
@@ -49,7 +49,7 @@ two pieces below are independent, optional additions on top:
     indefinitely. C == 0 needs no turn-off (a zero term contributes
     nothing regardless), so every existing fit with C == 0 is unaffected.
 
-    a single monoenergetic line (e_line, w_line): NOT an ordinary density
+    a single monoenergetic line (DeltaLine: energy, weight): NOT an ordinary density
     term -- a true Dirac delta at a known, fixed energy (e.g. a nuclear
     transition line), never fit, never run through the usual Erecoil-
     integration machinery. Its weight w_line (already-normalized, a
@@ -64,8 +64,8 @@ two pieces below are independent, optional additions on top:
     otherwise-continuous CDF; see that function's own docstring for the
     resulting caveat on kstest's p-value).
 
-    an erf-windowed "bump" (bump_amplitude, bump_onset, bump_offset,
-    bump_edge_width, bump_decay_1, bump_decay_2, bump_decay_mix; adr/0019):
+    an erf-windowed "bump" (Bump: amplitude, onset, offset,
+    edge_width, decay_1, decay_2, decay_mix; adr/0019):
     a genuinely continuous, localized feature -- unlike the delta line
     above, run through the ordinary quadrature machinery, not an exact
     collapse -- added on top of either family's own base shape, outside
@@ -85,7 +85,7 @@ two pieces below are independent, optional additions on top:
     them). All seven travel together, required together -- see
     PErecoilFit's own docstring for their validation.
 
-    a Gaussian line (gauss_amplitude, gauss_mu, gauss_sigma; adr/0020):
+    a Gaussian line (GaussLine: amplitude, mu, sigma; adr/0020):
     a second, genuinely continuous localized feature -- a REAL resolution-
     broadened gamma line, not the bump's own erf-windowed double-decay
     shape and not the e_line/w_line delta's exact collapse -- added on
@@ -143,9 +143,10 @@ from scipy.stats import kstest, norm
 
 KstestResult = collections.namedtuple("KstestResult", ["statistic", "pvalue"])
 
-__all__ = ["PErecoilFit", "fit_sum_of_exponentials", "fit_turnon_times_sum_of_exponentials",
+__all__ = ["PErecoilFit", "TurnOn", "TurnOff", "DeltaLine", "Bump", "GaussLine",
+          "fit_sum_of_exponentials", "fit_turnon_times_sum_of_exponentials",
           "fit_turnoff_const_plus_delta", "fit_sum_of_exponentials_plus_bump",
-          "check_fit_against_events", "FAMILY_FORMULAS", "load_fit",
+          "check_fit_against_events", "FAMILY_FORMULAS", "list_fits", "load_fit",
           "CF252_BIEXPONENTIAL_NR", "CF252_BIEXPONENTIAL_ER"]
 
 _PYTHON_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -167,132 +168,192 @@ FAMILY_FORMULAS = {
 }
 
 
-def _density(x, a, b, C, x0_off=None, w0_off=None):
-    """The exponential terms plus the constant floor C -- C alone gated
-    by an optional turn-off (adr/0018) if x0_off/w0_off are given. No
-    turn-on here; see _density_turnon for that."""
-    x = np.asarray(x, dtype=float)
-    c_term = C
-    if x0_off is not None:
-        c_term = c_term * 0.5 * (1.0 - erf((x - x0_off) / w0_off))
-    return sum(ai * np.exp(-x / bi) for ai, bi in zip(a, b)) + c_term
+class TurnOn:
+    """A smooth, erf-based rising step (adr/0016) modeling a detector's
+    own near-threshold trigger/ionization efficiency ramping up, rather
+    than discarding that data and replacing it with a backward
+    extrapolation of the above-threshold decline. Its presence in a
+    PErecoilFit's own `terms` is what distinguishes the
+    turnon_times_sum_of_exponentials_plus_const family from the plain
+    sum_of_exponentials_plus_const one -- `family` is derived from this,
+    not given separately (see PErecoilFit.family)."""
+
+    def __init__(self, threshold, width):
+        if not width > 0:
+            raise ValueError(f"TurnOn width must be > 0, got {width!r}")
+        self.threshold = float(threshold)
+        self.width = float(width)
 
 
-def _antiderivative(x, a, b, C):
-    """Exact antiderivative of _density when there is no turn-off
-    (x0_off is None) -- used both to normalize a fit (integrate
-    [0, erecoil_max]) and to build a conditional CDF for
-    check_fit_against_events below. Closed-form, so only valid for the
-    plain sum_of_exponentials_plus_const shape with no turn-on and no
-    turn-off -- the turnon family, and any fit with a turn-off present,
-    have no closed-form antiderivative (erf times a sum of exponentials,
-    or erf times C) and are normalized/CDF'd numerically instead (see
-    _raw_integral)."""
-    x = np.asarray(x, dtype=float)
-    return sum(-ai * bi * np.exp(-x / bi) for ai, bi in zip(a, b)) + C * x
+class TurnOff:
+    """An optional erf-based falling step (adr/0018) gating the constant
+    floor alone -- required whenever the floor is non-zero (a flat floor
+    with no cutoff would make the compiled quadrature's adaptive window
+    expand indefinitely chasing it, adr/0013)."""
+
+    def __init__(self, cutoff, width):
+        if not width > 0:
+            raise ValueError(f"TurnOff width must be > 0, got {width!r}")
+        self.cutoff = float(cutoff)
+        self.width = float(width)
 
 
-def _density_turnon(x, a, b, C, x_on, w_on, x0_off=None, w0_off=None):
-    """density(Erecoil) for the turnon_times_sum_of_exponentials_plus_const
-    family: a smooth rising step (the same erf-based device used for the
-    falling turn-off) times _density's own sum-of-exponentials-plus-floor
-    shape (itself optionally turn-off-gated). Models a detector's own
-    near-threshold trigger/ionization efficiency ramping up, rather than
-    discarding that data and replacing it with a backward extrapolation
-    of the above-threshold decline."""
-    x = np.asarray(x, dtype=float)
-    turnon = 0.5 * (1.0 + erf((x - x_on) / w_on))
-    return turnon * _density(x, a, b, C, x0_off, w0_off)
+class DeltaLine:
+    """A single monoenergetic line (adr/0018) -- NOT an ordinary density
+    term: a true Dirac delta at a known, fixed energy, never fit, never
+    evaluated by PErecoilFit.__call__ (a delta has no pointwise density
+    value) -- see this module's own docstring for how it's instead
+    folded into the compiled quadrature by exact collapse. `weight` is
+    the line's raw (pre-normalization) probability mass at construction
+    time; PErecoilFit.__init__ folds it into the fit's own normalization
+    integral alongside the continuous part, same as every other term."""
+
+    def __init__(self, energy, weight):
+        if not weight > 0:
+            raise ValueError(f"DeltaLine weight must be > 0, got {weight!r}")
+        self.energy = float(energy)
+        self.weight = float(weight)
 
 
-def _density_bump(x, bump_amplitude=None, bump_onset=None, bump_offset=None, bump_edge_width=None,
-                  bump_decay_1=None, bump_decay_2=None, bump_decay_mix=None):
-    """The optional erf-windowed two-exponential "bump" term (adr/0019,
+class Bump:
+    """An optional erf-windowed two-exponential "bump" term (adr/0019,
     ported from Cf-252 ER's own bump+step-floor family) -- see this
     module's own docstring for the formula. Added on top of either
     family's own base shape, OUTSIDE any turn-on/turn-off gating: a bump
-    models a feature at its own fixed energy, physically independent of a
-    near-threshold trigger-efficiency ramp or a far-edge floor cutoff.
-    Returns 0 (no contribution) if bump_amplitude is None -- the group's
-    own absence sentinel, same convention as x0_off/x_on elsewhere in
-    this module."""
-    x = np.asarray(x, dtype=float)
-    if bump_amplitude is None:
-        return np.zeros_like(x)
-    window = erf((x - bump_onset) / bump_edge_width) - erf((x - bump_offset) / bump_edge_width)
-    decay = (bump_decay_mix * np.exp(-(x - bump_offset) / bump_decay_1)
-            + (1.0 - bump_decay_mix) * np.exp(-(x - bump_offset) / bump_decay_2))
-    return bump_amplitude * window * decay
+    models a feature at its own fixed energy, physically independent of
+    a near-threshold trigger-efficiency ramp or a far-edge floor cutoff.
+    `amplitude` is raw (pre-normalization) at construction time, folded
+    into the fit's own normalization integral like every other term;
+    `offset` must be > `onset` (the window's falling edge must come
+    after its rising edge); `decay_mix` is a mixing fraction between
+    `decay_1` and `decay_2`, so must fall in [0, 1]."""
+
+    def __init__(self, amplitude, onset, offset, edge_width, decay_1, decay_2, decay_mix):
+        if not amplitude > 0:
+            raise ValueError(f"Bump amplitude must be > 0, got {amplitude!r}")
+        if not offset > onset:
+            raise ValueError(f"Bump offset ({offset!r}) must be > onset ({onset!r})")
+        if not edge_width > 0:
+            raise ValueError(f"Bump edge_width must be > 0, got {edge_width!r}")
+        if not decay_1 > 0:
+            raise ValueError(f"Bump decay_1 must be > 0, got {decay_1!r}")
+        if not decay_2 > 0:
+            raise ValueError(f"Bump decay_2 must be > 0, got {decay_2!r}")
+        if not 0.0 <= decay_mix <= 1.0:
+            raise ValueError(f"Bump decay_mix must be in [0, 1], got {decay_mix!r}")
+        self.amplitude = float(amplitude)
+        self.onset = float(onset)
+        self.offset = float(offset)
+        self.edge_width = float(edge_width)
+        self.decay_1 = float(decay_1)
+        self.decay_2 = float(decay_2)
+        self.decay_mix = float(decay_mix)
+
+    def density(self, x):
+        return _density_bump(x, self.amplitude, self.onset, self.offset, self.edge_width,
+                             self.decay_1, self.decay_2, self.decay_mix)
 
 
-def _density_gauss_line(x, gauss_amplitude=None, gauss_mu=None, gauss_sigma=None):
-    """The optional Gaussian line term (adr/0020, ported from Ba-133 ER's
+class GaussLine:
+    """An optional Gaussian line term (adr/0020, ported from Ba-133 ER's
     own bump+line family) -- see this module's own docstring for the
     formula. Added on top of either family's own base shape (plus the
     bump, if present), OUTSIDE any turn-on/turn-off gating: a real
     resolution-broadened gamma line at its own fixed energy, physically
-    independent of a near-threshold trigger-efficiency ramp or a far-edge
-    floor cutoff -- the same reasoning _density_bump's own docstring
-    gives for the bump. Returns 0 (no contribution) if gauss_amplitude is
-    None -- the group's own absence sentinel, same convention as
-    bump_amplitude/x0_off/x_on elsewhere in this module."""
+    independent of a near-threshold trigger-efficiency ramp or a
+    far-edge floor cutoff -- the same reasoning Bump's own docstring
+    gives for the bump. `amplitude` is raw (pre-normalization) at
+    construction time, folded into the fit's own normalization integral
+    like every other term."""
+
+    def __init__(self, amplitude, mu, sigma):
+        if not amplitude > 0:
+            raise ValueError(f"GaussLine amplitude must be > 0, got {amplitude!r}")
+        if not sigma > 0:
+            raise ValueError(f"GaussLine sigma must be > 0, got {sigma!r}")
+        self.amplitude = float(amplitude)
+        self.mu = float(mu)
+        self.sigma = float(sigma)
+
+    def density(self, x):
+        return _density_gauss_line(x, self.amplitude, self.mu, self.sigma)
+
+
+def _base_density(x, amplitudes, decay_lengths, floor, x_on=None, w_on=None, x0_off=None, w0_off=None):
+    """The exponential terms plus the constant floor, optionally gated
+    by a turn-off (x0_off/w0_off, adr/0018) on the floor alone and/or an
+    overall turn-on (x_on/w_on, adr/0016) -- merges what were previously
+    two separate functions (_density/_density_turnon) into one, since a
+    PErecoilFit's own turn-on and turn-off are independent, orthogonal
+    optional pieces rather than two different "families" to dispatch
+    between at this level."""
     x = np.asarray(x, dtype=float)
-    if gauss_amplitude is None:
-        return np.zeros_like(x)
-    return gauss_amplitude * np.exp(-0.5 * ((x - gauss_mu) / gauss_sigma) ** 2)
-
-
-def _raw_integral(family, lo, hi, a, b, C, x_on=None, w_on=None, x0_off=None, w0_off=None,
-                  bump_amplitude=None, bump_onset=None, bump_offset=None, bump_edge_width=None,
-                  bump_decay_1=None, bump_decay_2=None, bump_decay_mix=None,
-                  gauss_amplitude=None, gauss_mu=None, gauss_sigma=None):
-    """Integral of the (unnormalized) raw density over [lo, hi], dispatched
-    by family and whether a turn-off, bump, or Gaussian line is present:
-    the closed-form antiderivative only when none of a turn-on, turn-off,
-    bump, or Gaussian line is present, numeric quadrature otherwise (no
-    closed form exists for erf times a sum of exponentials, erf times C,
-    the bump's own erf-windowed two-exponential shape, or a Gaussian
-    combined with any of the above). Shared by PErecoilFit's own
-    normalization (__init__, against the raw
-    a/b/C/w_line/bump_amplitude/gauss_amplitude before dividing by it)
-    and check_fit_against_events (against a fit's already-normalized
-    a/b/C/bump_amplitude/gauss_amplitude, to build its CDF) -- NOT by the
-    delta line's own weight, which never has a density value to
-    integrate: check_fit_against_events adds that weight to the CDF
-    itself, as a point mass, rather than through this function (see its
-    own docstring)."""
-    if bump_amplitude is not None or gauss_amplitude is not None:
-        val, _ = quad(lambda t: _raw_density(family, t, a, b, C, x_on, w_on, x0_off, w0_off,
-                                             bump_amplitude, bump_onset, bump_offset, bump_edge_width,
-                                             bump_decay_1, bump_decay_2, bump_decay_mix,
-                                             gauss_amplitude, gauss_mu, gauss_sigma), lo, hi, limit=200)
-        return val
-    if family == "turnon_times_sum_of_exponentials_plus_const":
-        val, _ = quad(lambda t: _density_turnon(t, a, b, C, x_on, w_on, x0_off, w0_off), lo, hi, limit=200)
-        return val
+    floor_term = floor
     if x0_off is not None:
-        val, _ = quad(lambda t: _density(t, a, b, C, x0_off, w0_off), lo, hi, limit=200)
+        floor_term = floor_term * 0.5 * (1.0 - erf((x - x0_off) / w0_off))
+    base = sum(ai * np.exp(-x / bi) for ai, bi in zip(amplitudes, decay_lengths)) + floor_term
+    if x_on is not None:
+        base = base * 0.5 * (1.0 + erf((x - x_on) / w_on))
+    return base
+
+
+def _antiderivative(x, amplitudes, decay_lengths, floor):
+    """Exact antiderivative of _base_density when there is no turn-on and
+    no turn-off -- used both to normalize a fit (integrate
+    [0, erecoil_max]) and to build a conditional CDF for
+    check_fit_against_events below. Closed-form, so only valid for the
+    plain sum-of-exponentials-plus-floor shape with neither gate present
+    (a turn-on or turn-off present has no closed-form antiderivative --
+    erf times a sum of exponentials, or erf times the floor -- and is
+    normalized/CDF'd numerically instead, see _raw_integral)."""
+    x = np.asarray(x, dtype=float)
+    return sum(-ai * bi * np.exp(-x / bi) for ai, bi in zip(amplitudes, decay_lengths)) + floor * x
+
+
+def _density_bump(x, amplitude, onset, offset, edge_width, decay_1, decay_2, decay_mix):
+    """density(x) for a Bump term -- see this module's own docstring for
+    the formula. Always called with real values (never a "not present"
+    sentinel): absence is represented by a Bump simply not being among a
+    PErecoilFit's extra terms, not by any argument here being None."""
+    x = np.asarray(x, dtype=float)
+    window = erf((x - onset) / edge_width) - erf((x - offset) / edge_width)
+    decay = (decay_mix * np.exp(-(x - offset) / decay_1)
+            + (1.0 - decay_mix) * np.exp(-(x - offset) / decay_2))
+    return amplitude * window * decay
+
+
+def _density_gauss_line(x, amplitude, mu, sigma):
+    """density(x) for a GaussLine term -- see this module's own docstring
+    for the formula. Always called with real values, same convention as
+    _density_bump above."""
+    x = np.asarray(x, dtype=float)
+    return amplitude * np.exp(-0.5 * ((x - mu) / sigma) ** 2)
+
+
+def _raw_integral(lo, hi, amplitudes, decay_lengths, floor, x_on=None, w_on=None,
+                  x0_off=None, w0_off=None, extra_terms=()):
+    """Integral of the (unnormalized) raw density over [lo, hi]: the
+    closed-form antiderivative only when neither a turn-on/turn-off nor
+    any extra (additive) term is present, numeric quadrature otherwise
+    (no closed form exists for erf times a sum of exponentials, erf
+    times the floor, or any of Bump/GaussLine's own shapes). Shared by
+    PErecoilFit's own normalization (__init__, against the raw
+    amplitudes/floor/extra-term amplitudes before dividing by it) and
+    check_fit_against_events (against a fit's already-normalized
+    values, to build its CDF) -- NOT by a delta line's own weight, which
+    never has a density value to integrate: check_fit_against_events
+    adds that weight to the CDF itself, as a point mass, rather than
+    through this function (see its own docstring)."""
+    if x_on is not None or x0_off is not None or extra_terms:
+        def integrand(t):
+            val = _base_density(t, amplitudes, decay_lengths, floor, x_on, w_on, x0_off, w0_off)
+            for term in extra_terms:
+                val = val + term.density(t)
+            return val
+        val, _ = quad(integrand, lo, hi, limit=200)
         return val
-    return float(_antiderivative(hi, a, b, C) - _antiderivative(lo, a, b, C))
-
-
-def _raw_density(family, x, a, b, C, x_on=None, w_on=None, x0_off=None, w0_off=None,
-                 bump_amplitude=None, bump_onset=None, bump_offset=None, bump_edge_width=None,
-                 bump_decay_1=None, bump_decay_2=None, bump_decay_mix=None,
-                 gauss_amplitude=None, gauss_mu=None, gauss_sigma=None):
-    """density(x) dispatched by family -- the plain (optionally turn-off
-    gated) closed form, or the turnon family's erf-windowed version --
-    plus the optional bump and/or Gaussian line terms added on top (see
-    _density_bump, _density_gauss_line). See _raw_integral for the
-    matching integral dispatch. Never includes a delta line's own
-    contribution -- there is no density value for one."""
-    if family == "turnon_times_sum_of_exponentials_plus_const":
-        base = _density_turnon(x, a, b, C, x_on, w_on, x0_off, w0_off)
-    else:
-        base = _density(x, a, b, C, x0_off, w0_off)
-    return (base + _density_bump(x, bump_amplitude, bump_onset, bump_offset, bump_edge_width,
-                                 bump_decay_1, bump_decay_2, bump_decay_mix)
-                 + _density_gauss_line(x, gauss_amplitude, gauss_mu, gauss_sigma))
+    return float(_antiderivative(hi, amplitudes, decay_lengths, floor)
+                - _antiderivative(lo, amplitudes, decay_lengths, floor))
 
 
 class PErecoilFit:
@@ -306,43 +367,39 @@ class PErecoilFit:
 
     Parameters
     ----------
-    a : array_like
+    amplitudes : array_like
         Raw (pre-normalization) amplitude of each exponential term.
-    b : array_like
+    decay_lengths : array_like
         Decay length (keV) of each exponential term. Must be positive,
-        same length as `a`.
-    C : float
+        same length as `amplitudes`.
+    floor : float
         Raw (pre-normalization) amplitude of the constant floor term.
         Zero if there is no floor.
     erecoil_max : float
-        Upper bound of the Erecoil range `a`/`C` (and any other raw
-        amplitude below) were normalized against. See Notes.
+        Upper bound of the Erecoil range `amplitudes`/`floor` (and any
+        other raw amplitude below) were normalized against. See Notes.
+    terms : sequence of TurnOn, TurnOff, DeltaLine, Bump, GaussLine, optional
+        Independent, orthogonal optional pieces composed on top of the
+        base exponentials-plus-floor shape (adr/0018) -- at most one of
+        each kind. `TurnOn`'s presence is what selects the
+        turnon_times_sum_of_exponentials_plus_const family (see
+        `family` below); the others compose with either family. See
+        Notes for how each kind is folded into normalization.
     valid_min : float, optional
         Lower bound of the range this fit is trusted over. Default 0.0.
     valid_max : float, optional
         Upper bound of the range this fit is trusted over. Default
         `erecoil_max`.
-    family : str, optional
-        Which `FAMILY_FORMULAS` shape this fit uses. Default
-        ``"sum_of_exponentials_plus_const"``.
-    x_on, w_on : float, optional
-        Turn-on location and width (keV), for
-        ``family="turnon_times_sum_of_exponentials_plus_const"`` only --
-        required together, and required by that family.
-    x0_off, w0_off : float, optional
-        Turn-off location and width (keV) gating `C` (adr/0018) --
-        required together, and required whenever `C` != 0.
-    e_line, w_line : float, optional
-        A monoenergetic delta line's energy (keV) and raw (pre-
-        normalization) weight (adr/0018) -- required together. See Notes.
-    bump_amplitude, bump_onset, bump_offset, bump_edge_width, bump_decay_1, bump_decay_2, bump_decay_mix : float, optional
-        An erf-windowed "bump" term (adr/0019) -- all seven required
-        together. See Notes.
-    gauss_amplitude, gauss_mu, gauss_sigma : float, optional
-        A Gaussian line term (adr/0020) -- all three required together.
-        See Notes.
-    detector, band, calibration_source, source : str, optional
-        Provenance metadata, not used in evaluation.
+    detector : str, optional
+        Which physical detector this fit describes. Not used in evaluation.
+    band : str, optional
+        Which band ("NR" or "ER") this fit describes. Not used in evaluation.
+    calibration_source : str, optional
+        What calibration data/line this fit was derived from (e.g.
+        "Ba-133 (simulated)" or "Cf-252"). Not used in evaluation.
+    source : str, optional
+        Free-text note on how/where this particular fit object was
+        produced (e.g. "docs worked example"). Not used in evaluation.
     chi2_dof : optional
         Fit-quality metadata, not used in evaluation.
     is_closed_form : bool, optional
@@ -360,13 +417,13 @@ class PErecoilFit:
     because anything would otherwise go wrong there.
 
     Normalized to integrate to 1 over [0, erecoil_max] -- required
-    explicitly at construction, since a nonzero constant floor C makes
+    explicitly at construction, since a nonzero constant floor makes
     the density's integral over the full [0, infinity) diverge; there is
     no domain-free normalization for this family the way there is for
     the closed form's own two bare (already-normalized) exponentials.
     erecoil_max does not bound where this may be *evaluated* in principle
     (the underlying family stays smooth well past it) -- only what range
-    the stored a/C were scaled against.
+    the stored amplitudes/floor were scaled against.
 
     valid_min/valid_max (default 0.0/erecoil_max) mark the range this fit
     is actually trustworthy over -- not a statement about smoothness, but
@@ -386,119 +443,90 @@ class PErecoilFit:
     own data, where erecoil_max itself should typically be narrowed to
     match rather than left at a wider default.
 
-    x0_off/w0_off (adr/0018): an optional turn-off gating C alone (see
-    this module's own docstring) -- required together, and required
-    whenever C != 0 (a flat floor with no cutoff is never allowed to be
-    registered; C == 0 needs none, since a zero term contributes nothing
-    regardless of what multiplies it).
+    `TurnOff` (adr/0018): gates `floor` alone (see this module's own
+    docstring) -- required whenever `floor` != 0 (a flat floor with no
+    cutoff is never allowed to be registered; `floor` == 0 needs none,
+    since a zero term contributes nothing regardless of what multiplies
+    it).
 
-    e_line/w_line (adr/0018): an optional single monoenergetic line --
-    required together. e_line is a known, fixed energy (never fit) and
-    must fall within [valid_min, valid_max] (checked here, at
+    `DeltaLine` (adr/0018): its `energy` is a known, fixed energy (never
+    fit) and must fall within [valid_min, valid_max] (checked here, at
     construction -- a plain ValueError, not adr/0016's runtime `error
-    stop`, since e_line is a deliberate choice made once, not an
+    stop`, since `energy` is a deliberate choice made once, not an
     adaptively *located* mode that could land somewhere unexpected).
-    w_line is the line's own RAW (pre-normalization) weight, in the same
-    units as the raw a/C this constructor also takes -- it is folded into
-    this fit's own normalization integral alongside the continuous part,
-    so the stored self.w_line ends up as the line's properly-normalized
-    probability mass, consistent with self.a/self.C.
+    `weight` is the line's own RAW (pre-normalization) weight, in the
+    same units as the raw `amplitudes`/`floor` this constructor also
+    takes -- it is folded into this fit's own normalization integral
+    alongside the continuous part, so the stored `self.delta_line.weight`
+    ends up as the line's properly-normalized probability mass,
+    consistent with `self.amplitudes`/`self.floor`.
 
-    bump_amplitude/bump_onset/bump_offset/bump_edge_width/bump_decay_1/
-    bump_decay_2/bump_decay_mix (adr/0019): an optional erf-windowed
-    "bump" term -- see this module's own docstring for the formula and
-    motivation. All seven required together. bump_amplitude is the raw
-    (pre-normalization) amplitude, folded into this fit's own
-    normalization integral the same way the continuous part and w_line
-    are -- self.bump_amplitude ends up normalized, consistent with
-    self.a/self.C/self.w_line. The rest are locations/widths/a mixing
-    fraction, not amplitudes, so they cross through unnormalized (same
-    treatment x0_off/w0_off/e_line already get). bump_offset must be >
-    bump_onset (the window's falling edge must come after its rising
-    edge) and bump_decay_mix must fall in [0, 1] (it's a mixing fraction
-    between bump_decay_1 and bump_decay_2, not fit-checked against
-    [valid_min, valid_max] the way e_line is -- unlike the delta line,
-    the bump is an ordinary smooth term evaluated by the same general
-    quadrature machinery everything else here uses, not an exact
-    collapse that needs its own location validated).
+    `Bump` (adr/0019): see this module's own docstring for the formula
+    and motivation. `amplitude` is the raw (pre-normalization)
+    amplitude, folded into this fit's own normalization integral the
+    same way the continuous part and a delta line's weight are --
+    `self.bump.amplitude` ends up normalized. The rest are
+    locations/widths/a mixing fraction, not amplitudes, so they cross
+    through unnormalized (same treatment a turn-off/delta line's
+    location already gets). Unlike the delta line, the bump is an
+    ordinary smooth term evaluated by the same general quadrature
+    machinery everything else here uses, not an exact collapse that
+    needs its own location validated against [valid_min, valid_max].
 
-    gauss_amplitude/gauss_mu/gauss_sigma (adr/0020): an optional Gaussian
-    line -- see this module's own docstring for the formula and
-    motivation. All three required together. gauss_amplitude is the raw
-    (pre-normalization) amplitude, folded into this fit's own
-    normalization integral the same way the continuous part, w_line, and
-    bump_amplitude are -- self.gauss_amplitude ends up normalized,
-    consistent with self.a/self.C/self.w_line/self.bump_amplitude.
-    gauss_mu/gauss_sigma are a location/width, not amplitudes, so they
-    cross through unnormalized. gauss_sigma must be > 0; like the bump,
-    gauss_mu is not fit-checked against [valid_min, valid_max] (an
-    ordinary smooth term through the general quadrature machinery, not
-    the delta line's exact collapse).
+    `GaussLine` (adr/0020): see this module's own docstring for the
+    formula and motivation. `amplitude` is the raw (pre-normalization)
+    amplitude, folded into this fit's own normalization integral the
+    same way every other term's amplitude is -- `self.gauss_line.amplitude`
+    ends up normalized. `mu`/`sigma` are a location/width, not an
+    amplitude, so they cross through unnormalized; like the bump, `mu`
+    is not fit-checked against [valid_min, valid_max] (an ordinary
+    smooth term through the general quadrature machinery, not the delta
+    line's exact collapse).
     """
 
-    def __init__(self, a, b, C, *, erecoil_max, valid_min=0.0, valid_max=None,
-                 family="sum_of_exponentials_plus_const", x_on=None, w_on=None,
-                 x0_off=None, w0_off=None, e_line=None, w_line=None,
-                 bump_amplitude=None, bump_onset=None, bump_offset=None, bump_edge_width=None,
-                 bump_decay_1=None, bump_decay_2=None, bump_decay_mix=None,
-                 gauss_amplitude=None, gauss_mu=None, gauss_sigma=None,
+    def __init__(self, amplitudes, decay_lengths, floor, *, erecoil_max, terms=(),
+                 valid_min=0.0, valid_max=None,
                  detector="", band="", calibration_source="", source="", chi2_dof=None,
                  is_closed_form=False):
-        a = np.asarray(a, dtype=np.float64)
-        b = np.asarray(b, dtype=np.float64)
-        if a.ndim != 1 or a.shape != b.shape:
-            raise ValueError("a and b must be 1-D arrays of the same length")
-        if np.any(b <= 0):
-            raise ValueError("b (decay lengths, keV) must be positive")
-        if family not in FAMILY_FORMULAS:
-            raise ValueError(f"unknown family {family!r}; known families: {sorted(FAMILY_FORMULAS)}")
-        if family == "turnon_times_sum_of_exponentials_plus_const":
-            if x_on is None or w_on is None:
-                raise ValueError("the turnon family requires x_on and w_on")
-            if not w_on > 0:
-                raise ValueError(f"w_on must be > 0, got {w_on!r}")
-        if (x0_off is None) != (w0_off is None):
-            raise ValueError("x0_off and w0_off must be given together")
-        if x0_off is not None and not w0_off > 0:
-            raise ValueError(f"w0_off must be > 0, got {w0_off!r}")
-        if C != 0 and x0_off is None:
+        amplitudes = np.asarray(amplitudes, dtype=np.float64)
+        decay_lengths = np.asarray(decay_lengths, dtype=np.float64)
+        if amplitudes.ndim != 1 or amplitudes.shape != decay_lengths.shape:
+            raise ValueError("amplitudes and decay_lengths must be 1-D arrays of the same length")
+        if np.any(decay_lengths <= 0):
+            raise ValueError("decay_lengths (keV) must be positive")
+
+        turn_on = turn_off = delta_line = bump = gauss_line = None
+        for term in terms:
+            if isinstance(term, TurnOn):
+                if turn_on is not None:
+                    raise ValueError("terms must include at most one TurnOn")
+                turn_on = term
+            elif isinstance(term, TurnOff):
+                if turn_off is not None:
+                    raise ValueError("terms must include at most one TurnOff")
+                turn_off = term
+            elif isinstance(term, DeltaLine):
+                if delta_line is not None:
+                    raise ValueError("terms must include at most one DeltaLine")
+                delta_line = term
+            elif isinstance(term, Bump):
+                if bump is not None:
+                    raise ValueError("terms must include at most one Bump")
+                bump = term
+            elif isinstance(term, GaussLine):
+                if gauss_line is not None:
+                    raise ValueError("terms must include at most one GaussLine")
+                gauss_line = term
+            else:
+                raise TypeError(f"unrecognized term {term!r}; must be one of TurnOn, TurnOff, "
+                                "DeltaLine, Bump, GaussLine")
+
+        if floor != 0 and turn_off is None:
             raise ValueError(
-                f"C={C!r} is non-zero but no turn-off (x0_off, w0_off) was given -- an "
-                "unconditionally flat floor would make the compiled quadrature's adaptive "
-                "window expand indefinitely chasing it (adr/0013, adr/0018); C == 0 needs "
-                "no turn-off since a zero term contributes nothing.")
-        if (e_line is None) != (w_line is None):
-            raise ValueError("e_line and w_line must be given together")
-        if e_line is not None and not w_line > 0:
-            raise ValueError(f"w_line must be > 0, got {w_line!r}")
-        _bump_args = (bump_amplitude, bump_onset, bump_offset, bump_edge_width,
-                     bump_decay_1, bump_decay_2, bump_decay_mix)
-        if any(v is not None for v in _bump_args) and any(v is None for v in _bump_args):
-            raise ValueError("bump_amplitude, bump_onset, bump_offset, bump_edge_width, "
-                             "bump_decay_1, bump_decay_2, bump_decay_mix must all be given "
-                             "together, or not at all")
-        if bump_amplitude is not None:
-            if not bump_amplitude > 0:
-                raise ValueError(f"bump_amplitude must be > 0, got {bump_amplitude!r}")
-            if not bump_offset > bump_onset:
-                raise ValueError(f"bump_offset ({bump_offset!r}) must be > bump_onset ({bump_onset!r})")
-            if not bump_edge_width > 0:
-                raise ValueError(f"bump_edge_width must be > 0, got {bump_edge_width!r}")
-            if not bump_decay_1 > 0:
-                raise ValueError(f"bump_decay_1 must be > 0, got {bump_decay_1!r}")
-            if not bump_decay_2 > 0:
-                raise ValueError(f"bump_decay_2 must be > 0, got {bump_decay_2!r}")
-            if not 0.0 <= bump_decay_mix <= 1.0:
-                raise ValueError(f"bump_decay_mix must be in [0, 1], got {bump_decay_mix!r}")
-        _gauss_args = (gauss_amplitude, gauss_mu, gauss_sigma)
-        if any(v is not None for v in _gauss_args) and any(v is None for v in _gauss_args):
-            raise ValueError("gauss_amplitude, gauss_mu, gauss_sigma must all be given together, "
-                             "or not at all")
-        if gauss_amplitude is not None:
-            if not gauss_amplitude > 0:
-                raise ValueError(f"gauss_amplitude must be > 0, got {gauss_amplitude!r}")
-            if not gauss_sigma > 0:
-                raise ValueError(f"gauss_sigma must be > 0, got {gauss_sigma!r}")
+                f"floor={floor!r} is non-zero but no TurnOff was given -- an unconditionally "
+                "flat floor would make the compiled quadrature's adaptive window expand "
+                "indefinitely chasing it (adr/0013, adr/0018); floor == 0 needs no TurnOff "
+                "since a zero term contributes nothing.")
         if not erecoil_max > 0:
             raise ValueError(f"erecoil_max must be > 0, got {erecoil_max!r}")
         if valid_max is None:
@@ -507,34 +535,33 @@ class PErecoilFit:
             raise ValueError(f"valid_min must be >= 0, got {valid_min!r}")
         if not valid_max > valid_min:
             raise ValueError(f"valid_max ({valid_max!r}) must be > valid_min ({valid_min!r})")
-        if e_line is not None and not (valid_min <= e_line <= valid_max):
-            raise ValueError(f"e_line={e_line!r} must fall within [valid_min={valid_min!r}, "
-                             f"valid_max={valid_max!r}]")
-        raw_norm = _raw_integral(family, 0.0, erecoil_max, a, b, C, x_on, w_on, x0_off, w0_off,
-                                 bump_amplitude, bump_onset, bump_offset, bump_edge_width,
-                                 bump_decay_1, bump_decay_2, bump_decay_mix,
-                                 gauss_amplitude, gauss_mu, gauss_sigma)
-        raw_norm += w_line if w_line is not None else 0.0
+        if delta_line is not None and not (valid_min <= delta_line.energy <= valid_max):
+            raise ValueError(f"DeltaLine.energy={delta_line.energy!r} must fall within "
+                             f"[valid_min={valid_min!r}, valid_max={valid_max!r}]")
+
+        x_on = turn_on.threshold if turn_on is not None else None
+        w_on = turn_on.width if turn_on is not None else None
+        x0_off = turn_off.cutoff if turn_off is not None else None
+        w0_off = turn_off.width if turn_off is not None else None
+        extra_terms = [t for t in (bump, gauss_line) if t is not None]
+        raw_norm = _raw_integral(0.0, erecoil_max, amplitudes, decay_lengths, floor,
+                                 x_on, w_on, x0_off, w0_off, extra_terms)
+        raw_norm += delta_line.weight if delta_line is not None else 0.0
         if not raw_norm > 0:
             raise ValueError(f"fit integrates to {raw_norm!r} over [0, {erecoil_max}]; cannot normalize")
-        self.family = family
-        self.a = a / raw_norm
-        self.b = b
-        self.C = float(C) / raw_norm
-        self.x_on, self.w_on = x_on, w_on
-        self.x0_off, self.w0_off = x0_off, w0_off
-        self.e_line = float(e_line) if e_line is not None else None
-        self.w_line = (float(w_line) / raw_norm) if w_line is not None else None
-        self.bump_amplitude = (float(bump_amplitude) / raw_norm) if bump_amplitude is not None else None
-        self.bump_onset = float(bump_onset) if bump_onset is not None else None
-        self.bump_offset = float(bump_offset) if bump_offset is not None else None
-        self.bump_edge_width = float(bump_edge_width) if bump_edge_width is not None else None
-        self.bump_decay_1 = float(bump_decay_1) if bump_decay_1 is not None else None
-        self.bump_decay_2 = float(bump_decay_2) if bump_decay_2 is not None else None
-        self.bump_decay_mix = float(bump_decay_mix) if bump_decay_mix is not None else None
-        self.gauss_amplitude = (float(gauss_amplitude) / raw_norm) if gauss_amplitude is not None else None
-        self.gauss_mu = float(gauss_mu) if gauss_mu is not None else None
-        self.gauss_sigma = float(gauss_sigma) if gauss_sigma is not None else None
+
+        self.amplitudes = amplitudes / raw_norm
+        self.decay_lengths = decay_lengths
+        self.floor = float(floor) / raw_norm
+        self.turn_on = turn_on
+        self.turn_off = turn_off
+        self.delta_line = (DeltaLine(delta_line.energy, delta_line.weight / raw_norm)
+                           if delta_line is not None else None)
+        self.bump = (Bump(bump.amplitude / raw_norm, bump.onset, bump.offset, bump.edge_width,
+                          bump.decay_1, bump.decay_2, bump.decay_mix) if bump is not None else None)
+        self.gauss_line = (GaussLine(gauss_line.amplitude / raw_norm, gauss_line.mu, gauss_line.sigma)
+                           if gauss_line is not None else None)
+        self._extra_terms = [t for t in (self.bump, self.gauss_line) if t is not None]
         self.erecoil_max = float(erecoil_max)
         self.valid_min, self.valid_max = float(valid_min), float(valid_max)
         self.detector, self.band = detector, band
@@ -550,6 +577,17 @@ class PErecoilFit:
         # spectrum, just reached two different ways, and the check should
         # not see a difference that isn't physically there.
         self.is_closed_form = is_closed_form
+
+    @property
+    def family(self):
+        """Which FAMILY_FORMULAS shape this fit uses -- derived from
+        whether a TurnOn term is present, not stored independently: a
+        family string that could disagree with the terms actually given
+        was exactly the kind of redundant bookkeeping this module's own
+        terms=[...] design (vs. the old family=/x_on=/w_on= keywords)
+        removes."""
+        return ("turnon_times_sum_of_exponentials_plus_const" if self.turn_on is not None
+               else "sum_of_exponentials_plus_const")
 
     def __call__(self, Erecoil):
         """Evaluate the fit -- but first, for any Erecoil >= 0 outside
@@ -575,11 +613,14 @@ class PErecoilFit:
                 "result. Restrict your query to the valid region, or build a fit that covers "
                 "the range you actually need.",
                 axis="Erecoil", value=bad_vals, box=(self.valid_min, self.valid_max), source=source))
-        raw = _raw_density(self.family, Erecoil, self.a, self.b, self.C,
-                          self.x_on, self.w_on, self.x0_off, self.w0_off,
-                          self.bump_amplitude, self.bump_onset, self.bump_offset, self.bump_edge_width,
-                          self.bump_decay_1, self.bump_decay_2, self.bump_decay_mix,
-                          self.gauss_amplitude, self.gauss_mu, self.gauss_sigma)
+        x_on = self.turn_on.threshold if self.turn_on is not None else None
+        w_on = self.turn_on.width if self.turn_on is not None else None
+        x0_off = self.turn_off.cutoff if self.turn_off is not None else None
+        w0_off = self.turn_off.width if self.turn_off is not None else None
+        raw = _base_density(Erecoil, self.amplitudes, self.decay_lengths, self.floor,
+                            x_on, w_on, x0_off, w0_off)
+        for term in self._extra_terms:
+            raw = raw + term.density(Erecoil)
         return np.where(Erecoil < 0.0, 0.0, raw)
 
     def sample(self, n, rng):
@@ -593,39 +634,40 @@ class PErecoilFit:
         load_fit()), rather than a second, independently-specified spectrum
         for "the same" detector/band.
 
-        e_line/w_line (adr/0018) is handled separately, not through
+        A DeltaLine (adr/0018) is handled separately, not through
         PErecoilTable.from_fit at all: a Dirac delta has no pointwise
         density value, so __call__ (which from_fit evaluates on a grid to
-        build its sampling table) never includes it -- see __call__'s own
-        _raw_density call. Previously this meant sample() silently dropped
-        the line's entire probability mass (issue #70): the Ppq_compiled
-        likelihood side integrates e_line/w_line correctly (its own
-        dedicated delta handling), but generate_events's simulated data
-        had no line in it at all. Fixed here by drawing which component
-        each of the n events comes from first (Binomial(n, w_line) --
-        w_line is already this fit's own normalized line probability, per
-        __init__'s own docstring), returning exactly e_line for the line's
-        share and delegating only the continuum's share to
-        PErecoilTable.from_fit, then interleaving the two so nothing
-        downstream sees an ordering artifact from how they were drawn.
+        build its sampling table) never includes it. Previously this
+        meant sample() silently dropped the line's entire probability
+        mass (issue #70): the Ppq_compiled likelihood side integrates a
+        delta line correctly (its own dedicated delta handling), but
+        generate_events's simulated data had no line in it at all. Fixed
+        here by drawing which component each of the n events comes from
+        first (Binomial(n, weight) -- the delta line's weight is already
+        this fit's own normalized line probability, per __init__'s own
+        docstring), returning exactly its energy for the line's share and
+        delegating only the continuum's share to PErecoilTable.from_fit,
+        then interleaving the two so nothing downstream sees an ordering
+        artifact from how they were drawn.
 
         rng : numpy.random.Generator
         """
-        if self.e_line is None:
+        if self.delta_line is None:
             return self._sample_continuum(n, rng)
-        n_line = rng.binomial(n, self.w_line)
+        n_line = rng.binomial(n, self.delta_line.weight)
         n_continuum = n - n_line
         continuum = (self._sample_continuum(n_continuum, rng) if n_continuum > 0
                     else np.array([], dtype=np.float64))
-        draws = np.concatenate([np.full(n_line, self.e_line), continuum])
+        draws = np.concatenate([np.full(n_line, self.delta_line.energy), continuum])
         rng.shuffle(draws)
         return draws
 
     def _sample_continuum(self, n, rng):
         """The non-delta part of sample() above: n draws from this fit's
-        own a/b/C/turn-off/bump/Gaussian-line terms (whatever's present),
-        via erecoil_table.PErecoilTable.from_fit(self). Never called with
-        e_line/w_line in mind -- the delta is handled by sample() itself,
+        own amplitudes/decay_lengths/floor/turn-off/bump/Gaussian-line
+        terms (whatever's present), via
+        erecoil_table.PErecoilTable.from_fit(self). Never called with a
+        DeltaLine in mind -- the delta is handled by sample() itself,
         not here.
 
         Passes from_fit a grid_max tighter than valid_max when valid_max
@@ -633,82 +675,94 @@ class PErecoilFit:
         negligible (CF252_BIEXPONENTIAL_NR/ER's erecoil_max=1e5 is the
         case this matters for): 40 decay lengths past the longest
         exponential term (exp(-40) ~ 4e-18, 0.0 if no exponential term is
-        present -- a=[]/b=[] is allowed, e.g. a pure flat-background-plus-
-        delta-line fit), extended to cover a turn-off/bump/Gaussian-line
-        feature's own position plus several widths if one is present,
-        since those can sit well past the exponential terms' own scale --
-        never past valid_max itself."""
+        present -- amplitudes=[]/decay_lengths=[] is allowed, e.g. a pure
+        flat-background-plus-delta-line fit), extended to cover a
+        turn-off/bump/Gaussian-line feature's own position plus several
+        widths if one is present, since those can sit well past the
+        exponential terms' own scale -- never past valid_max itself."""
         from erecoil_table import PErecoilTable
-        candidates = [40.0 * np.max(self.b) if self.b.size > 0 else 0.0]
-        if self.x0_off is not None:
-            candidates.append(self.x0_off + 10.0 * self.w0_off)
-        if self.bump_amplitude is not None:
-            candidates.append(self.bump_offset + 10.0 * self.bump_decay_2)
-        if self.gauss_amplitude is not None:
-            candidates.append(self.gauss_mu + 10.0 * self.gauss_sigma)
+        candidates = [40.0 * np.max(self.decay_lengths) if self.decay_lengths.size > 0 else 0.0]
+        if self.turn_off is not None:
+            candidates.append(self.turn_off.cutoff + 10.0 * self.turn_off.width)
+        if self.bump is not None:
+            candidates.append(self.bump.offset + 10.0 * self.bump.decay_2)
+        if self.gauss_line is not None:
+            candidates.append(self.gauss_line.mu + 10.0 * self.gauss_line.sigma)
         grid_max = max(candidates)
         return PErecoilTable.from_fit(self, grid_max=grid_max).sample(n, rng)
 
     @property
     def fortran_params(self):
-        """(a, b, C, x_on, w_on, x0_off, w0_off, e_line, w_line,
-        bump_amplitude, bump_onset, bump_offset, bump_edge_width,
-        bump_decay_1, bump_decay_2, bump_decay_mix, gauss_amplitude,
-        gauss_mu, gauss_sigma, valid_min, valid_max) ready for the
-        generic PErecoil_fit_register (adr/0018, adr/0019, adr/0020) --
-        a/b/C/w_line/bump_amplitude/gauss_amplitude already normalized,
-        so no extra normalization constant needs to cross into Fortran.
-        A piece that isn't present on this fit (x_on, x0_off, e_line/
-        w_line, the bump group, or the gauss group) crosses as 0.0 --
-        PErecoil_fit_register's own sentinel convention (any width/
-        weight <= 0 means "not present"), documented on that function
-        itself, not a value anyone should read as a real location. The
-        bump's own presence sentinel is bump_amplitude specifically
-        (required > 0 when present, same as w_line) -- NOT
-        bump_decay_mix, which can legitimately be 0.0 on a present bump
-        (fully weighted to bump_decay_2); the Gaussian line's own
-        presence sentinel is gauss_amplitude (required > 0 when
+        """(amplitudes, decay_lengths, floor, x_on, w_on, x0_off, w0_off,
+        e_line, w_line, bump_amplitude, bump_onset, bump_offset,
+        bump_edge_width, bump_decay_1, bump_decay_2, bump_decay_mix,
+        gauss_amplitude, gauss_mu, gauss_sigma, valid_min, valid_max)
+        ready for the generic PErecoil_fit_register (adr/0018, adr/0019,
+        adr/0020) -- amplitudes/floor/a delta line's weight/a bump's
+        amplitude/a Gaussian line's amplitude already normalized, so no
+        extra normalization constant needs to cross into Fortran. A
+        piece that isn't present on this fit (TurnOn, TurnOff, DeltaLine,
+        Bump, or GaussLine) crosses as 0.0 for every one of its own
+        fields -- PErecoil_fit_register's own sentinel convention (any
+        width/weight <= 0 means "not present"), documented on that
+        function itself, not a value anyone should read as a real
+        location. The bump's own presence sentinel is its amplitude
+        specifically (required > 0 when present, same as a delta line's
+        weight) -- NOT decay_mix, which can legitimately be 0.0 on a
+        present bump (fully weighted to decay_2); the Gaussian line's
+        own presence sentinel is its amplitude (required > 0 when
         present, same convention). valid_min/valid_max (adr/0016) let a
         direct Fortran caller get the same out-of-range-evaluation
         guard PErecoilFit.__call__ already gives a Python one."""
-        return (self.a, self.b, self.C,
-                self.x_on or 0.0, self.w_on or 0.0,
-                self.x0_off or 0.0, self.w0_off or 0.0,
-                self.e_line or 0.0, self.w_line or 0.0,
-                self.bump_amplitude or 0.0, self.bump_onset or 0.0, self.bump_offset or 0.0,
-                self.bump_edge_width or 0.0, self.bump_decay_1 or 0.0, self.bump_decay_2 or 0.0,
-                self.bump_decay_mix or 0.0,
-                self.gauss_amplitude or 0.0, self.gauss_mu or 0.0, self.gauss_sigma or 0.0,
+        return (self.amplitudes, self.decay_lengths, self.floor,
+                self.turn_on.threshold if self.turn_on else 0.0,
+                self.turn_on.width if self.turn_on else 0.0,
+                self.turn_off.cutoff if self.turn_off else 0.0,
+                self.turn_off.width if self.turn_off else 0.0,
+                self.delta_line.energy if self.delta_line else 0.0,
+                self.delta_line.weight if self.delta_line else 0.0,
+                self.bump.amplitude if self.bump else 0.0,
+                self.bump.onset if self.bump else 0.0,
+                self.bump.offset if self.bump else 0.0,
+                self.bump.edge_width if self.bump else 0.0,
+                self.bump.decay_1 if self.bump else 0.0,
+                self.bump.decay_2 if self.bump else 0.0,
+                self.bump.decay_mix if self.bump else 0.0,
+                self.gauss_line.amplitude if self.gauss_line else 0.0,
+                self.gauss_line.mu if self.gauss_line else 0.0,
+                self.gauss_line.sigma if self.gauss_line else 0.0,
                 self.valid_min, self.valid_max)
 
     @property
     def sha256(self):
         """sha256 of this fit's family and (already-normalized)
-        a/b/C/x_on/w_on/x0_off/w0_off/e_line/w_line -- used by normgrid's
-        `perecoil` provenance check (adr/0002, extended for the "fit" kind
-        by adr/0012) to tell whether a normalization table's assumed
-        PErecoil fit matches a given PErecoilFit. Only kind/sha256 are
-        compared for a match; two fits built from identical final
-        coefficients hash identically regardless of detector/source, and
-        two with genuinely different coefficients (including from
-        different normalization ranges) don't."""
+        amplitudes/decay_lengths/floor/TurnOn/TurnOff/DeltaLine/Bump/
+        GaussLine fields -- used by normgrid's `perecoil` provenance
+        check (adr/0002, extended for the "fit" kind by adr/0012) to
+        tell whether a normalization table's assumed PErecoil fit
+        matches a given PErecoilFit. Only kind/sha256 are compared for a
+        match; two fits built from identical final coefficients hash
+        identically regardless of detector/source, and two with
+        genuinely different coefficients (including from different
+        normalization ranges) don't."""
         h = hashlib.sha256()
         h.update(self.family.encode())
-        h.update(self.a.tobytes())
-        h.update(self.b.tobytes())
-        h.update(np.asarray(self.C, dtype=np.float64).tobytes())
-        if self.family == "turnon_times_sum_of_exponentials_plus_const":
-            h.update(np.asarray([self.x_on, self.w_on], dtype=np.float64).tobytes())
-        if self.x0_off is not None:
-            h.update(np.asarray([self.x0_off, self.w0_off], dtype=np.float64).tobytes())
-        if self.e_line is not None:
-            h.update(np.asarray([self.e_line, self.w_line], dtype=np.float64).tobytes())
-        if self.bump_amplitude is not None:
-            h.update(np.asarray([self.bump_amplitude, self.bump_onset, self.bump_offset,
-                                 self.bump_edge_width, self.bump_decay_1, self.bump_decay_2,
-                                 self.bump_decay_mix], dtype=np.float64).tobytes())
-        if self.gauss_amplitude is not None:
-            h.update(np.asarray([self.gauss_amplitude, self.gauss_mu, self.gauss_sigma],
+        h.update(self.amplitudes.tobytes())
+        h.update(self.decay_lengths.tobytes())
+        h.update(np.asarray(self.floor, dtype=np.float64).tobytes())
+        if self.turn_on is not None:
+            h.update(np.asarray([self.turn_on.threshold, self.turn_on.width], dtype=np.float64).tobytes())
+        if self.turn_off is not None:
+            h.update(np.asarray([self.turn_off.cutoff, self.turn_off.width], dtype=np.float64).tobytes())
+        if self.delta_line is not None:
+            h.update(np.asarray([self.delta_line.energy, self.delta_line.weight],
+                                dtype=np.float64).tobytes())
+        if self.bump is not None:
+            h.update(np.asarray([self.bump.amplitude, self.bump.onset, self.bump.offset,
+                                 self.bump.edge_width, self.bump.decay_1, self.bump.decay_2,
+                                 self.bump.decay_mix], dtype=np.float64).tobytes())
+        if self.gauss_line is not None:
+            h.update(np.asarray([self.gauss_line.amplitude, self.gauss_line.mu, self.gauss_line.sigma],
                                 dtype=np.float64).tobytes())
         return h.hexdigest()
 
@@ -722,43 +776,52 @@ class PErecoilFit:
         (adr/0018), the seven "bump_..." fields if a bump is present
         (adr/0019), and the three "gauss_..." fields if a Gaussian line
         is present (adr/0020) -- this fit's identity as normgrid's
-        `perecoil` provenance tag records it. `formula` is FAMILY_FORMULAS[self.family]
-        verbatim: documentation for a human reading the HDF5 file
-        directly, never read back or evaluated -- it describes the
-        family's own base shape; the turn-off/delta/bump fields above are
-        independent additions on top (see this module's own docstring)."""
+        `perecoil` provenance tag records it, using the SAME on-disk key
+        names this module's own Python interface used before the
+        terms=[...]/human-readable-names refactor (so every existing
+        python/erecoil_fits/*.json file, and its sha256, stays valid --
+        this is purely a translation at the boundary, not a format
+        change). `formula` is FAMILY_FORMULAS[self.family] verbatim:
+        documentation for a human reading the HDF5 file directly, never
+        read back or evaluated -- it describes the family's own base
+        shape; the turn-off/delta/bump fields above are independent
+        additions on top (see this module's own docstring)."""
         if self.is_closed_form:
             return {"kind": "closed_form"}
         identity = {"kind": "fit", "family": self.family, "formula": FAMILY_FORMULAS[self.family],
-                   "a": self.a.tolist(), "b": self.b.tolist(), "C": self.C, "sha256": self.sha256,
+                   "a": self.amplitudes.tolist(), "b": self.decay_lengths.tolist(), "C": self.floor,
+                   "sha256": self.sha256,
                    "detector": self.detector, "calibration_source": self.calibration_source,
                    "source": self.source, "valid_min": self.valid_min, "valid_max": self.valid_max}
-        if self.family == "turnon_times_sum_of_exponentials_plus_const":
-            identity["x_on"], identity["w_on"] = self.x_on, self.w_on
-        if self.x0_off is not None:
-            identity["x0_off"], identity["w0_off"] = self.x0_off, self.w0_off
-        if self.e_line is not None:
-            identity["e_line"], identity["w_line"] = self.e_line, self.w_line
-        if self.bump_amplitude is not None:
-            identity["bump_amplitude"] = self.bump_amplitude
-            identity["bump_onset"] = self.bump_onset
-            identity["bump_offset"] = self.bump_offset
-            identity["bump_edge_width"] = self.bump_edge_width
-            identity["bump_decay_1"] = self.bump_decay_1
-            identity["bump_decay_2"] = self.bump_decay_2
-            identity["bump_decay_mix"] = self.bump_decay_mix
-        if self.gauss_amplitude is not None:
-            identity["gauss_amplitude"] = self.gauss_amplitude
-            identity["gauss_mu"] = self.gauss_mu
-            identity["gauss_sigma"] = self.gauss_sigma
+        if self.turn_on is not None:
+            identity["x_on"], identity["w_on"] = self.turn_on.threshold, self.turn_on.width
+        if self.turn_off is not None:
+            identity["x0_off"], identity["w0_off"] = self.turn_off.cutoff, self.turn_off.width
+        if self.delta_line is not None:
+            identity["e_line"], identity["w_line"] = self.delta_line.energy, self.delta_line.weight
+        if self.bump is not None:
+            identity["bump_amplitude"] = self.bump.amplitude
+            identity["bump_onset"] = self.bump.onset
+            identity["bump_offset"] = self.bump.offset
+            identity["bump_edge_width"] = self.bump.edge_width
+            identity["bump_decay_1"] = self.bump.decay_1
+            identity["bump_decay_2"] = self.bump.decay_2
+            identity["bump_decay_mix"] = self.bump.decay_mix
+        if self.gauss_line is not None:
+            identity["gauss_amplitude"] = self.gauss_line.amplitude
+            identity["gauss_mu"] = self.gauss_line.mu
+            identity["gauss_sigma"] = self.gauss_line.sigma
         return identity
 
     @classmethod
     def from_identity(cls, identity):
         """Reconstruct a PErecoilFit directly from a perecoil_identity()
         dict (or a load_fit()-style registry file's own superset of one --
-        see that function) -- the already-normalized a/b/C/... shape, not
-        the raw, not-yet-normalized shape the constructor itself expects.
+        see that function) -- the already-normalized amplitudes/decay_lengths/
+        floor/... shape, not the raw, not-yet-normalized shape the
+        constructor itself expects. Reads the SAME on-disk key names
+        (see perecoil_identity's own docstring) and builds this module's
+        TurnOn/TurnOff/DeltaLine/Bump/GaussLine objects from them.
 
         This deliberately does NOT go through __init__: these numbers
         already integrate to 1 over whatever erecoil_max produced them
@@ -789,32 +852,20 @@ class PErecoilFit:
         has_bump = "bump_amplitude" in identity
         has_gauss = "gauss_amplitude" in identity
 
-        self.family = family
-        self.a = np.asarray(identity["a"], dtype=np.float64)
-        self.b = np.asarray(identity["b"], dtype=np.float64)
-        self.C = float(identity["C"])
-        self.x_on, self.w_on = (identity["x_on"], identity["w_on"]) if is_turnon else (None, None)
-        self.x0_off, self.w0_off = (
-            (identity["x0_off"], identity["w0_off"]) if has_turnoff else (None, None))
-        self.e_line, self.w_line = (
-            (identity["e_line"], identity["w_line"]) if has_delta else (None, None))
-        if has_bump:
-            self.bump_amplitude = identity["bump_amplitude"]
-            self.bump_onset = identity["bump_onset"]
-            self.bump_offset = identity["bump_offset"]
-            self.bump_edge_width = identity["bump_edge_width"]
-            self.bump_decay_1 = identity["bump_decay_1"]
-            self.bump_decay_2 = identity["bump_decay_2"]
-            self.bump_decay_mix = identity["bump_decay_mix"]
-        else:
-            (self.bump_amplitude, self.bump_onset, self.bump_offset, self.bump_edge_width,
-             self.bump_decay_1, self.bump_decay_2, self.bump_decay_mix) = (None,) * 7
-        if has_gauss:
-            self.gauss_amplitude = identity["gauss_amplitude"]
-            self.gauss_mu = identity["gauss_mu"]
-            self.gauss_sigma = identity["gauss_sigma"]
-        else:
-            self.gauss_amplitude, self.gauss_mu, self.gauss_sigma = None, None, None
+        self.amplitudes = np.asarray(identity["a"], dtype=np.float64)
+        self.decay_lengths = np.asarray(identity["b"], dtype=np.float64)
+        self.floor = float(identity["C"])
+        self.turn_on = TurnOn(identity["x_on"], identity["w_on"]) if is_turnon else None
+        self.turn_off = (TurnOff(identity["x0_off"], identity["w0_off"]) if has_turnoff else None)
+        self.delta_line = (DeltaLine(identity["e_line"], identity["w_line"]) if has_delta else None)
+        self.bump = (Bump(identity["bump_amplitude"], identity["bump_onset"], identity["bump_offset"],
+                          identity["bump_edge_width"], identity["bump_decay_1"],
+                          identity["bump_decay_2"], identity["bump_decay_mix"])
+                    if has_bump else None)
+        self.gauss_line = (GaussLine(identity["gauss_amplitude"], identity["gauss_mu"],
+                                     identity["gauss_sigma"])
+                           if has_gauss else None)
+        self._extra_terms = [t for t in (self.bump, self.gauss_line) if t is not None]
         self.valid_min, self.valid_max = float(identity["valid_min"]), float(identity["valid_max"])
         self.erecoil_max = self.valid_max
         self.detector = identity.get("detector", "")
@@ -832,12 +883,21 @@ class PErecoilFit:
         return self
 
 
+def list_fits():
+    """The registry names load_fit() accepts: every <detector>_<band>_
+    <short source tag> stem under this project's own committed
+    python/erecoil_fits/*.json (e.g. "432_ER_Ba"), sorted."""
+    return sorted(name[:-len(".json")] for name in os.listdir(_ERECOIL_FITS_DIR)
+                 if name.endswith(".json"))
+
+
 def load_fit(name_or_path):
     """Load a PErecoilFit by registry name (resolved against this
     project's own committed python/erecoil_fits/<name>.json, e.g.
     load_fit("432_ER_Ba") -- same <detector>_<band>_<short source tag>
-    naming convention erecoil_tables/ already uses) or an explicit path
-    to any JSON file in the same perecoil_identity()-plus-band shape.
+    naming convention erecoil_tables/ already uses; see list_fits() for
+    the available names) or an explicit path to any JSON file in the
+    same perecoil_identity()-plus-band shape.
 
     One name, one file, one PErecoilFit either way -- usable directly for
     integration (fit.fortran_params -> PErecoil_fit_register) and, via
@@ -926,8 +986,18 @@ def fit_sum_of_exponentials(erecoil, counts, raw_n_per_bin, *, n_terms=2, detect
         fixed, see adr/0012's own investigation history.
     n_terms : int, optional
         Number of exponential terms. Default 2.
-    detector, band, calibration_source, source : str, optional
-        Provenance metadata, passed through to the returned `PErecoilFit`.
+    detector : str, optional
+        Which physical detector this fit describes, passed through to
+        the returned `PErecoilFit`.
+    band : str, optional
+        Which band ("NR" or "ER") this fit describes, passed through to
+        the returned `PErecoilFit`.
+    calibration_source : str, optional
+        What calibration data/line this fit was derived from, passed
+        through to the returned `PErecoilFit`.
+    source : str, optional
+        Free-text note on how/where this particular fit object was
+        produced, passed through to the returned `PErecoilFit`.
     n_restarts : int, optional
         Number of random multi-start fit attempts. Default 30. See Notes.
     rng : numpy.random.Generator, optional
@@ -991,7 +1061,7 @@ def fit_sum_of_exponentials(erecoil, counts, raw_n_per_bin, *, n_terms=2, detect
         p_a = np.asarray(params[:n_terms])
         log_b = np.asarray(params[n_terms:2 * n_terms])
         p_C = params[-1]
-        return _density(x, p_a ** 2, np.exp(log_b), p_C ** 2)
+        return _base_density(x, p_a ** 2, np.exp(log_b), p_C ** 2)
 
     best = None
     for _ in range(n_restarts):
@@ -1019,7 +1089,7 @@ def fit_sum_of_exponentials(erecoil, counts, raw_n_per_bin, *, n_terms=2, detect
     a, b, C = p_a ** 2, np.exp(log_b), p_C ** 2
     dof = len(erecoil) - len(popt)
     x0_off, w0_off = _default_turnoff_at_edge(float(erecoil.max()))
-    return PErecoilFit(a, b, C, erecoil_max=float(erecoil.max()), x0_off=x0_off, w0_off=w0_off,
+    return PErecoilFit(a, b, C, erecoil_max=float(erecoil.max()), terms=[TurnOff(x0_off, w0_off)],
                        detector=detector, band=band, calibration_source=calibration_source, source=source,
                        chi2_dof=chi2 / dof if dof > 0 else float("nan"))
 
@@ -1059,8 +1129,18 @@ def fit_turnon_times_sum_of_exponentials(erecoil, counts, raw_n_per_bin, erecoil
         against during model selection -- see Notes.
     n_terms : int, optional
         Number of exponential terms. Default 2.
-    detector, band, calibration_source, source : str, optional
-        Provenance metadata, passed through to the returned `PErecoilFit`.
+    detector : str, optional
+        Which physical detector this fit describes, passed through to
+        the returned `PErecoilFit`.
+    band : str, optional
+        Which band ("NR" or "ER") this fit describes, passed through to
+        the returned `PErecoilFit`.
+    calibration_source : str, optional
+        What calibration data/line this fit was derived from, passed
+        through to the returned `PErecoilFit`.
+    source : str, optional
+        Free-text note on how/where this particular fit object was
+        produced, passed through to the returned `PErecoilFit`.
     n_restarts : int, optional
         Fit attempts per rng seed. Default 150.
     n_seeds : int, optional
@@ -1076,7 +1156,8 @@ def fit_turnon_times_sum_of_exponentials(erecoil, counts, raw_n_per_bin, erecoil
     Returns
     -------
     erecoil_fit.PErecoilFit
-        `family="turnon_times_sum_of_exponentials_plus_const"`,
+        Carries a `TurnOn` term (so `family` reads as
+        `"turnon_times_sum_of_exponentials_plus_const"`),
         `erecoil_max` = ``erecoil.max()``; `chi2_dof` recorded for
         inspection -- check it, or better, `check_fit_against_events` with
         the real unbinned events, before trusting the fit.
@@ -1123,7 +1204,7 @@ def fit_turnon_times_sum_of_exponentials(erecoil, counts, raw_n_per_bin, erecoil
         p_a = np.asarray(params[:n_terms])
         log_b = np.asarray(params[n_terms:2 * n_terms])
         p_C, x_on, log_w_on = params[-3], params[-2], params[-1]
-        return _density_turnon(x, p_a ** 2, np.exp(log_b), p_C ** 2, x_on, np.exp(log_w_on))
+        return _base_density(x, p_a ** 2, np.exp(log_b), p_C ** 2, x_on=x_on, w_on=np.exp(log_w_on))
 
     candidates = []
     for seed_offset in range(n_seeds):
@@ -1161,13 +1242,12 @@ def fit_turnon_times_sum_of_exponentials(erecoil, counts, raw_n_per_bin, erecoil
 
     def ksp_of(popt):
         a, b, C, x_on, w_on = unpack(popt)
-        total = _raw_integral("turnon_times_sum_of_exponentials_plus_const", e_lo, e_hi,
-                              a, b, C, x_on, w_on)
+        total = _raw_integral(e_lo, e_hi, a, b, C, x_on=x_on, w_on=w_on)
 
         def cdf(x):
             x = np.clip(np.atleast_1d(x), e_lo, e_hi)
-            return np.array([_raw_integral("turnon_times_sum_of_exponentials_plus_const", e_lo, xx,
-                                           a, b, C, x_on, w_on) for xx in x]) / total
+            return np.array([_raw_integral(e_lo, xx, a, b, C, x_on=x_on, w_on=w_on)
+                             for xx in x]) / total
 
         return kstest(events, cdf).pvalue
 
@@ -1182,8 +1262,8 @@ def fit_turnon_times_sum_of_exponentials(erecoil, counts, raw_n_per_bin, erecoil
     dof = len(erecoil) - len(best_popt)
     x0_off, w0_off = _default_turnoff_at_edge(float(erecoil.max()))
     return PErecoilFit(a, b, C, erecoil_max=float(erecoil.max()), valid_min=0.0,
-                       family="turnon_times_sum_of_exponentials_plus_const", x_on=float(x_on),
-                       w_on=float(w_on), x0_off=x0_off, w0_off=w0_off, detector=detector, band=band,
+                       terms=[TurnOn(float(x_on), float(w_on)), TurnOff(x0_off, w0_off)],
+                       detector=detector, band=band,
                        calibration_source=calibration_source, source=source,
                        chi2_dof=best_chi2 / dof if dof > 0 else float("nan"))
 
@@ -1293,8 +1373,9 @@ def fit_turnoff_const_plus_delta(erecoil, counts, raw_n_per_bin, erecoil_bin_wid
     def ksp_of(popt):
         C, x0_off, w0_off, w_line_raw = unpack(popt)
         candidate_fit = PErecoilFit(np.array([]), np.array([]), C, erecoil_max=float(erecoil.max()),
-                                    valid_min=0.0, x0_off=float(x0_off), w0_off=float(w0_off),
-                                    e_line=float(e_line), w_line=float(w_line_raw))
+                                    valid_min=0.0,
+                                    terms=[TurnOff(float(x0_off), float(w0_off)),
+                                           DeltaLine(float(e_line), float(w_line_raw))])
         return check_fit_against_events(candidate_fit, events).pvalue
 
     distinct = []
@@ -1307,8 +1388,9 @@ def fit_turnoff_const_plus_delta(erecoil, counts, raw_n_per_bin, erecoil_bin_wid
     C, x0_off, w0_off, w_line_raw = unpack(best_popt)
     dof = len(erecoil) - len(best_popt)
     return PErecoilFit(np.array([]), np.array([]), C, erecoil_max=float(erecoil.max()),
-                       valid_min=0.0, x0_off=float(x0_off), w0_off=float(w0_off),
-                       e_line=float(e_line), w_line=float(w_line_raw),
+                       valid_min=0.0,
+                       terms=[TurnOff(float(x0_off), float(w0_off)),
+                              DeltaLine(float(e_line), float(w_line_raw))],
                        detector=detector, band=band, calibration_source=calibration_source,
                        source=source, chi2_dof=best_chi2 / dof if dof > 0 else float("nan"))
 
@@ -1441,7 +1523,7 @@ def fit_sum_of_exponentials_plus_bump(erecoil, counts, raw_n_per_bin, erecoil_ev
 
     def model_hybrid(x, *params):
         a, b, C, bump_amp, bump_onset, bump_offset, edge_width, decay_1, decay_2, mix = unpack_bump(params)
-        base = _density(x, a, b, C, x0_off_fixed, w0_off_fixed)
+        base = _base_density(x, a, b, C, x0_off=x0_off_fixed, w0_off=w0_off_fixed)
         bump = _density_bump(x, bump_amp, bump_onset, bump_offset, edge_width, decay_1, decay_2, mix)
         total = base + bump
         if fit_gauss_line:
@@ -1490,18 +1572,22 @@ def fit_sum_of_exponentials_plus_bump(erecoil, counts, raw_n_per_bin, erecoil_ev
                            f"fit_gauss_line={fit_gauss_line})")
     candidates.sort(key=lambda c: c[0])
 
+    def terms_of(bump_amp, bump_onset, bump_offset, edge_width, decay_1, decay_2, mix,
+                gauss_amp, gauss_mu, gauss_sigma):
+        terms = [TurnOff(x0_off_fixed, w0_off_fixed),
+                Bump(float(bump_amp), float(bump_onset), float(bump_offset), float(edge_width),
+                     float(decay_1), float(decay_2), float(mix))]
+        if gauss_amp is not None:
+            terms.append(GaussLine(float(gauss_amp), float(gauss_mu), float(gauss_sigma)))
+        return terms
+
     def ksp_of(popt):
         a, b, C, bump_amp, bump_onset, bump_offset, edge_width, decay_1, decay_2, mix, \
             gauss_amp, gauss_mu, gauss_sigma = unpack(popt)
         candidate_fit = PErecoilFit(a, b, C, erecoil_max=erecoil_max_final, valid_min=0.0,
-                                    x0_off=x0_off_fixed, w0_off=w0_off_fixed,
-                                    bump_amplitude=float(bump_amp), bump_onset=float(bump_onset),
-                                    bump_offset=float(bump_offset), bump_edge_width=float(edge_width),
-                                    bump_decay_1=float(decay_1), bump_decay_2=float(decay_2),
-                                    bump_decay_mix=float(mix),
-                                    gauss_amplitude=float(gauss_amp) if gauss_amp is not None else None,
-                                    gauss_mu=float(gauss_mu) if gauss_mu is not None else None,
-                                    gauss_sigma=float(gauss_sigma) if gauss_sigma is not None else None)
+                                    terms=terms_of(bump_amp, bump_onset, bump_offset, edge_width,
+                                                  decay_1, decay_2, mix, gauss_amp, gauss_mu,
+                                                  gauss_sigma))
         return check_fit_against_events(candidate_fit, events).pvalue
 
     distinct = []
@@ -1515,14 +1601,8 @@ def fit_sum_of_exponentials_plus_bump(erecoil, counts, raw_n_per_bin, erecoil_ev
         gauss_amp, gauss_mu, gauss_sigma = unpack(best_popt)
     dof = len(erecoil) - len(best_popt)
     return PErecoilFit(a, b, C, erecoil_max=erecoil_max_final, valid_min=0.0,
-                       x0_off=x0_off_fixed, w0_off=w0_off_fixed,
-                       bump_amplitude=float(bump_amp), bump_onset=float(bump_onset),
-                       bump_offset=float(bump_offset), bump_edge_width=float(edge_width),
-                       bump_decay_1=float(decay_1), bump_decay_2=float(decay_2),
-                       bump_decay_mix=float(mix),
-                       gauss_amplitude=float(gauss_amp) if gauss_amp is not None else None,
-                       gauss_mu=float(gauss_mu) if gauss_mu is not None else None,
-                       gauss_sigma=float(gauss_sigma) if gauss_sigma is not None else None,
+                       terms=terms_of(bump_amp, bump_onset, bump_offset, edge_width,
+                                     decay_1, decay_2, mix, gauss_amp, gauss_mu, gauss_sigma),
                        detector=detector, band=band, calibration_source=calibration_source, source=source,
                        chi2_dof=best_chi2 / dof if dof > 0 else float("nan"))
 
@@ -1605,30 +1685,29 @@ def check_fit_against_events(fit, erecoil_events):
     feature of the continuum instead."""
     events = np.asarray(erecoil_events, dtype=np.float64)
     lo, hi = float(events.min()), float(events.max())
-    line_in_range = fit.e_line is not None and lo <= fit.e_line <= hi
+    line_in_range = fit.delta_line is not None and lo <= fit.delta_line.energy <= hi
 
-    continuum_total = _raw_integral(fit.family, lo, hi, fit.a, fit.b, fit.C, fit.x_on, fit.w_on,
-                                    fit.x0_off, fit.w0_off, fit.bump_amplitude, fit.bump_onset,
-                                    fit.bump_offset, fit.bump_edge_width, fit.bump_decay_1,
-                                    fit.bump_decay_2, fit.bump_decay_mix,
-                                    fit.gauss_amplitude, fit.gauss_mu, fit.gauss_sigma)
+    x_on = fit.turn_on.threshold if fit.turn_on is not None else None
+    w_on = fit.turn_on.width if fit.turn_on is not None else None
+    x0_off = fit.turn_off.cutoff if fit.turn_off is not None else None
+    w0_off = fit.turn_off.width if fit.turn_off is not None else None
+
+    continuum_total = _raw_integral(lo, hi, fit.amplitudes, fit.decay_lengths, fit.floor,
+                                    x_on, w_on, x0_off, w0_off, fit._extra_terms)
 
     def cdf_continuum(x):
         x = np.clip(np.atleast_1d(x), lo, hi)
-        return np.array([_raw_integral(fit.family, lo, xx, fit.a, fit.b, fit.C, fit.x_on, fit.w_on,
-                                       fit.x0_off, fit.w0_off, fit.bump_amplitude, fit.bump_onset,
-                                       fit.bump_offset, fit.bump_edge_width, fit.bump_decay_1,
-                                       fit.bump_decay_2, fit.bump_decay_mix,
-                                       fit.gauss_amplitude, fit.gauss_mu, fit.gauss_sigma)
+        return np.array([_raw_integral(lo, xx, fit.amplitudes, fit.decay_lengths, fit.floor,
+                                       x_on, w_on, x0_off, w0_off, fit._extra_terms)
                          for xx in x]) / continuum_total
 
     if not line_in_range:
         return kstest(events, cdf_continuum)
 
     eps = 1e-9 * max(hi - lo, 1.0)
-    at_line = np.abs(events - fit.e_line) <= eps
+    at_line = np.abs(events - fit.delta_line.energy) <= eps
     n_line, n_total = int(np.sum(at_line)), len(events)
-    p_line_expected = fit.w_line / (continuum_total + fit.w_line)
+    p_line_expected = fit.delta_line.weight / (continuum_total + fit.delta_line.weight)
     se = np.sqrt(n_total * p_line_expected * (1.0 - p_line_expected))
     z = (n_line - n_total * p_line_expected) / se if se > 0 else 0.0
     line_result = KstestResult(abs(z), 2.0 * norm.sf(abs(z)))

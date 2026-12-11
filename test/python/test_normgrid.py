@@ -246,19 +246,19 @@ with tempfile.TemporaryDirectory() as d:
         check("a table merged with no perecoil= defaults to closed_form", t.perecoil == {"kind": "closed_form"})
 
         # ---- adr/0002/0011: normalization tables record (and check) their PErecoil fit ----
-        from erecoil_fit import PErecoilFit
+        from erecoil_fit import PErecoilFit, TurnOff
 
-        # C=0.1 is non-zero, so adr/0018 requires a turn-off (x0_off, w0_off)
+        # C=0.1 is non-zero, so adr/0018 requires a turn-off (TurnOff)
         # -- same mandatory-cutoff guardrail test_erecoil_fit.py exercises
         # directly; here it's incidental to what this test actually checks
         # (perecoil_identity's own hashing), so a fixed, wide turn-off well
         # past erecoil_max is enough to satisfy it without changing anything
         # these assertions care about.
-        pe_a = PErecoilFit([1.0], [40.0], 0.1, erecoil_max=400.0, x0_off=400.0, w0_off=40.0,
+        pe_a = PErecoilFit([1.0], [40.0], 0.1, erecoil_max=400.0, terms=[TurnOff(400.0, 40.0)],
                            detector="X17", band="NR", source="fitA.json")
-        pe_a_dup = PErecoilFit([1.0], [40.0], 0.1, erecoil_max=400.0, x0_off=400.0, w0_off=40.0,
+        pe_a_dup = PErecoilFit([1.0], [40.0], 0.1, erecoil_max=400.0, terms=[TurnOff(400.0, 40.0)],
                                detector="X17", band="NR", source="fitA_copy.json")
-        pe_b = PErecoilFit([1.0], [25.0], 0.1, erecoil_max=400.0, x0_off=400.0, w0_off=40.0,
+        pe_b = PErecoilFit([1.0], [25.0], 0.1, erecoil_max=400.0, terms=[TurnOff(400.0, 40.0)],
                            detector="X17", band="NR", source="fitB.json")
         id_a, id_a_dup, id_b = pe_a.perecoil_identity(), pe_a_dup.perecoil_identity(), pe_b.perecoil_identity()
         check("perecoil_identity: identical coefficients hash the same regardless of source",
@@ -266,8 +266,8 @@ with tempfile.TemporaryDirectory() as d:
         check("perecoil_identity: different decay length hashes differently",
               id_a["sha256"] != id_b["sha256"])
         check("perecoil_identity embeds the family/a/b/C",
-              id_a["family"] == "sum_of_exponentials_plus_const" and id_a["a"] == pe_a.a.tolist()
-              and id_a["b"] == pe_a.b.tolist() and id_a["C"] == pe_a.C)
+              id_a["family"] == "sum_of_exponentials_plus_const" and id_a["a"] == pe_a.amplitudes.tolist()
+              and id_a["b"] == pe_a.decay_lengths.tolist() and id_a["C"] == pe_a.floor)
 
         spec_pe = ng.make_grid_spec("NR", dict(k=2, F0=2, V=2, p0=2, dp=2, q0=2, dq=2), perecoil=id_a)
         check("spec carries the embedded perecoil entry",
@@ -388,13 +388,16 @@ with tempfile.TemporaryDirectory() as d:
 # ---- per-band default boxes ------------------------------------------------
 grid_ER = ng.make_grid_spec("ER", ng.RECOMMENDED_NODES["ER"])
 grid_NR = ng.make_grid_spec("NR", ng.RECOMMENDED_NODES["NR"])
-check("ER default box narrows F0 to 0.1-0.35", grid_ER["box"]["F0"] == [0.1, 0.35])
-check("NR default box keeps F0 1e-5..1", grid_NR["box"]["F0"] == [1e-5, 1.0])
+check("ER default box narrows F0 to the ER override",
+      grid_ER["box"]["F0"] == list(ng.PDF_BOX_OVERRIDES["ER"]["F0"]))
+check("NR default box keeps F0 at DEFAULT_BOX's range",
+      grid_NR["box"]["F0"] == list(ng.DEFAULT_BOX["F0"]))
 check("other axes are the same in both bands",
       all(grid_ER["box"][a] == grid_NR["box"][a] for a in grid_ER["box"] if a != "F0"))
 held_ER = ng.make_random_spec("ER", 40, seed=3)
+er_f0_lo, er_f0_hi = ng.PDF_BOX_OVERRIDES["ER"]["F0"]
 check("ER held-out points stay inside the ER F0 box",
-      all(0.1 <= ng.coords_at(held_ER, i)["F0"] <= 0.35 for i in range(40)))
+      all(er_f0_lo <= ng.coords_at(held_ER, i)["F0"] <= er_f0_hi for i in range(40)))
 
 # ---- out-of-box errors carry what is needed to act on them ----
 proc = _table_call_subprocess("table(**dict(mid, V=3.9))")
@@ -499,7 +502,7 @@ check("points outside: counted per axis, first one named, kills the process",
 
 # box specs
 check("parse_box replaces only the given axes", ng.parse_box("V=2.5:4", "ER")["V"] == (2.5, 4.0)
-      and ng.parse_box("V=2.5:4", "ER")["F0"] == (0.1, 0.35))
+      and ng.parse_box("V=2.5:4", "ER")["F0"] == tuple(ng.PDF_BOX_OVERRIDES["ER"]["F0"]))
 check("parse_box rejects an axis the band lacks", raises(ValueError, lambda: ng.parse_box("k=0.1:0.2", "ER")))
 check("parse_box rejects LO >= HI", raises(ValueError, lambda: ng.parse_box("V=3:2", "NR")))
 check("format_box_range rounds outward", ng.format_box_range(0.0474369, 0.4225631) == "0.04743:0.4226")

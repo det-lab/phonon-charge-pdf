@@ -58,9 +58,16 @@ rather than silently extrapolating).
       heading_level: 3
       members:
         - PErecoilFit
+        - TurnOn
+        - TurnOff
+        - DeltaLine
+        - Bump
+        - GaussLine
         - fit_sum_of_exponentials
         - fit_turnon_times_sum_of_exponentials
         - check_fit_against_events
+        - list_fits
+        - load_fit
         - CF252_BIEXPONENTIAL_NR
         - CF252_BIEXPONENTIAL_ER
 
