@@ -304,6 +304,53 @@ class PErecoilFit:
         fit = fit_sum_of_exponentials(erecoil, counts, raw_n_per_bin)
         fit(12.3)
 
+    Parameters
+    ----------
+    a : array_like
+        Raw (pre-normalization) amplitude of each exponential term.
+    b : array_like
+        Decay length (keV) of each exponential term. Must be positive,
+        same length as `a`.
+    C : float
+        Raw (pre-normalization) amplitude of the constant floor term.
+        Zero if there is no floor.
+    erecoil_max : float
+        Upper bound of the Erecoil range `a`/`C` (and any other raw
+        amplitude below) were normalized against. See Notes.
+    valid_min : float, optional
+        Lower bound of the range this fit is trusted over. Default 0.0.
+    valid_max : float, optional
+        Upper bound of the range this fit is trusted over. Default
+        `erecoil_max`.
+    family : str, optional
+        Which `FAMILY_FORMULAS` shape this fit uses. Default
+        ``"sum_of_exponentials_plus_const"``.
+    x_on, w_on : float, optional
+        Turn-on location and width (keV), for
+        ``family="turnon_times_sum_of_exponentials_plus_const"`` only --
+        required together, and required by that family.
+    x0_off, w0_off : float, optional
+        Turn-off location and width (keV) gating `C` (adr/0018) --
+        required together, and required whenever `C` != 0.
+    e_line, w_line : float, optional
+        A monoenergetic delta line's energy (keV) and raw (pre-
+        normalization) weight (adr/0018) -- required together. See Notes.
+    bump_amplitude, bump_onset, bump_offset, bump_edge_width, bump_decay_1, bump_decay_2, bump_decay_mix : float, optional
+        An erf-windowed "bump" term (adr/0019) -- all seven required
+        together. See Notes.
+    gauss_amplitude, gauss_mu, gauss_sigma : float, optional
+        A Gaussian line term (adr/0020) -- all three required together.
+        See Notes.
+    detector, band, calibration_source, source : str, optional
+        Provenance metadata, not used in evaluation.
+    chi2_dof : optional
+        Fit-quality metadata, not used in evaluation.
+    is_closed_form : bool, optional
+        Internal flag, only ever `True` for `CF252_BIEXPONENTIAL_NR`/`ER`
+        below. See Notes.
+
+    Notes
+    -----
     Unlike erecoil_table.PErecoilTable, this stays defined -- and smooth --
     for every Erecoil >= 0: no erecoil_range, nothing to clip a Fortran
     search window to (adr/0012). That smoothness is unconditional and has
@@ -854,24 +901,59 @@ def _default_turnoff_at_edge(erecoil_max):
 
 def fit_sum_of_exponentials(erecoil, counts, raw_n_per_bin, *, n_terms=2, detector="", band="",
                             calibration_source="", source="", n_restarts=30, rng=None):
-    """Weighted least-squares fit of
-    density(Erecoil) = sum(a[i]*exp(-Erecoil/b[i])) + C to (erecoil, counts)
-    -- counts a density (count/bin-width, e.g. from an equal-count/quantile
-    histogram), weighted by the TRUE per-bin uncertainty,
-    counts * (1/sqrt(raw_n_per_bin)), not 1/sqrt(counts): counts is a
-    density, not itself a Poisson count, so 1/sqrt(counts) is the wrong
-    error model (it varies the wrong way with bin width/position) --
-    getting this wrong made every functional family tried look inadequate
-    until it was fixed; see adr/0012's own investigation history.
-    raw_n_per_bin: the actual raw event count behind each bin (not
-    density) -- pass the real per-bin value, not an assumed constant,
-    even though an equal-count binning convention makes it approximately
-    so by construction.
+    """Weighted least-squares fit of a sum-of-exponentials-plus-constant.
 
-    Random multi-start (n_restarts tries, default rng: a new
-    numpy.random.default_rng() each call) rather than one fixed initial
-    guess: a sum of exponentials is a classically ill-conditioned
-    nonlinear fit (components trade off against each other, and a
+    Fits ``density(Erecoil) = sum(a[i]*exp(-Erecoil/b[i])) + C`` to
+    ``(erecoil, counts)``.
+
+    Parameters
+    ----------
+    erecoil : array_like
+        Bin centers, keV.
+    counts : array_like
+        Bin density (count/bin-width, e.g. from an equal-count/quantile
+        histogram) at each `erecoil` point -- not itself a Poisson count.
+    raw_n_per_bin : array_like
+        The actual raw event count behind each bin (not density), same
+        shape as `erecoil`/`counts`. Must be positive everywhere. Pass
+        the real per-bin value, not an assumed constant, even though an
+        equal-count binning convention makes it approximately so by
+        construction. Used to weight the fit by the true per-bin
+        uncertainty, ``counts * (1/sqrt(raw_n_per_bin))`` -- not
+        ``1/sqrt(counts)``, the wrong error model for a density (it
+        varies the wrong way with bin width/position); getting this wrong
+        made every functional family tried look inadequate until it was
+        fixed, see adr/0012's own investigation history.
+    n_terms : int, optional
+        Number of exponential terms. Default 2.
+    detector, band, calibration_source, source : str, optional
+        Provenance metadata, passed through to the returned `PErecoilFit`.
+    n_restarts : int, optional
+        Number of random multi-start fit attempts. Default 30. See Notes.
+    rng : numpy.random.Generator, optional
+        Default: a new `numpy.random.default_rng()` each call.
+
+    Returns
+    -------
+    erecoil_fit.PErecoilFit
+        `erecoil_max` = ``erecoil.max()``; `chi2_dof` recorded for
+        inspection -- check it, or better, `check_fit_against_events` with
+        the real unbinned events, before trusting the fit.
+
+    Raises
+    ------
+    ValueError
+        If `erecoil`/`counts`/`raw_n_per_bin` don't share a shape, or if
+        `raw_n_per_bin` isn't positive everywhere.
+    RuntimeError
+        If no restart converges to a fit that stays positive on a dense
+        grid across the full range.
+
+    Notes
+    -----
+    Random multi-start rather than one fixed initial guess: a sum of
+    exponentials is a classically ill-conditioned nonlinear fit
+    (components trade off against each other, and a
     one-term-collapses-to-a-constant degeneracy is easy to land on from a
     bad start) -- see adr/0012 for a worked example of exactly that
     failure mode.
@@ -891,10 +973,7 @@ def fit_sum_of_exponentials(erecoil, counts, raw_n_per_bin, *, n_terms=2, detect
     log trick for everything -- lets a[i] or C reach zero smoothly if the
     data wants a term to drop out, instead of needing an unbounded log
     excursion to get there.
-
-    Returns a PErecoilFit (erecoil_max = erecoil.max(); chi2_dof recorded
-    for inspection -- check it, or better, check_fit_against_events with
-    the real unbinned events, before trusting the fit)."""
+    """
     erecoil = np.asarray(erecoil, dtype=np.float64)
     counts = np.asarray(counts, dtype=np.float64)
     raw_n_per_bin = np.asarray(raw_n_per_bin, dtype=np.float64)
@@ -954,20 +1033,66 @@ def fit_turnon_times_sum_of_exponentials(erecoil, counts, raw_n_per_bin, erecoil
                                          n_terms=2, detector="", band="", calibration_source="",
                                          source="", n_restarts=150, n_seeds=10, n_candidates=5,
                                          rng=None):
-    """Weighted least-squares fit of the turnon_times_sum_of_exponentials_plus_const
-    family -- a smooth rising step (modeling a detector's own near-threshold
+    """Weighted least-squares fit of a turn-on times sum-of-exponentials.
+
+    Fits the `turnon_times_sum_of_exponentials_plus_const` family -- a
+    smooth rising step (modeling a detector's own near-threshold
     trigger/ionization efficiency ramping up) times the plain family's own
-    sum-of-exponentials-plus-floor shape:
+    sum-of-exponentials-plus-floor shape::
 
         density(Erecoil) = (0.5*(1 + erf((Erecoil-x_on)/w_on))) *
                            (sum(a[i]*exp(-Erecoil/b[i])) + C)
 
-    Unlike fit_sum_of_exponentials, erecoil/counts/raw_n_per_bin should
-    include the near-threshold bins that family's own production pipeline
-    discards -- this family is meant to describe that region directly,
-    not extrapolate past it.
+    Parameters
+    ----------
+    erecoil : array_like
+        Bin centers, keV. Unlike `fit_sum_of_exponentials`, should include
+        the near-threshold bins that family's own production pipeline
+        discards -- this family is meant to describe that region
+        directly, not extrapolate past it.
+    counts : array_like
+        Bin density at each `erecoil` point. See `fit_sum_of_exponentials`.
+    raw_n_per_bin : array_like
+        Raw event count behind each bin. See `fit_sum_of_exponentials`.
+    erecoil_events : array_like
+        The real, unbinned events (not a histogram) this fit is checked
+        against during model selection -- see Notes.
+    n_terms : int, optional
+        Number of exponential terms. Default 2.
+    detector, band, calibration_source, source : str, optional
+        Provenance metadata, passed through to the returned `PErecoilFit`.
+    n_restarts : int, optional
+        Fit attempts per rng seed. Default 150.
+    n_seeds : int, optional
+        Number of independent rng seeds. Default 10. See Notes.
+    n_candidates : int, optional
+        Number of distinct local optima (deduplicated by relative
+        distance in parameter space, see Notes) to collect from
+        `candidates` before stopping the search for more and selecting
+        among them by Kolmogorov-Smirnov p-value. Default 5.
+    rng : numpy.random.Generator, optional
+        Default: a new `numpy.random.default_rng()` each call.
 
-    Fitting procedure mirrors fit_sum_of_exponentials (reparametrized
+    Returns
+    -------
+    erecoil_fit.PErecoilFit
+        `family="turnon_times_sum_of_exponentials_plus_const"`,
+        `erecoil_max` = ``erecoil.max()``; `chi2_dof` recorded for
+        inspection -- check it, or better, `check_fit_against_events` with
+        the real unbinned events, before trusting the fit.
+
+    Raises
+    ------
+    ValueError
+        If `erecoil`/`counts`/`raw_n_per_bin` don't share a shape, or if
+        `raw_n_per_bin` isn't positive everywhere.
+    RuntimeError
+        If no restart across any seed converges to a fit that stays
+        positive on a dense grid across the full range.
+
+    Notes
+    -----
+    Fitting procedure mirrors `fit_sum_of_exponentials` (reparametrized
     space: a[i]/C carried as squared values, b[i] as exp(log_b[i]); x_on
     free, w_on as exp(log_w_on) since it must be positive) plus two
     refinements this family specifically needed when first tried on real
@@ -980,11 +1105,7 @@ def fit_turnon_times_sum_of_exponentials(erecoil, counts, raw_n_per_bin, erecoil
     (erecoil_events), not by chi2 alone -- the same selection-blind-spot
     fix adr/0012's own fit_sum_of_exponentials investigation found
     necessary for a sum of exponentials, which applies identically here.
-
-    Returns a PErecoilFit (family="turnon_times_sum_of_exponentials_plus_const",
-    erecoil_max=erecoil.max(), chi2_dof recorded for inspection -- check
-    it, or better, check_fit_against_events with the real unbinned
-    events, before trusting the fit)."""
+    """
     erecoil = np.asarray(erecoil, dtype=np.float64)
     counts = np.asarray(counts, dtype=np.float64)
     raw_n_per_bin = np.asarray(raw_n_per_bin, dtype=np.float64)
@@ -1408,16 +1529,34 @@ def fit_sum_of_exponentials_plus_bump(erecoil, counts, raw_n_per_bin, erecoil_ev
 
 def check_fit_against_events(fit, erecoil_events):
     """Kolmogorov-Smirnov test of fit's own shape against real, unbinned
-    Erecoil events -- the real calibration events themselves, or a
-    synthetic sample drawn from the fuller, noisier
-    erecoil_table.PErecoilTable.sample() it was meant to summarize.
-    Restricted to [min(erecoil_events), max(erecoil_events)] (the fit's
-    conditional shape there; this is independent of fit's own
-    normalization range). Returns (ks_statistic, p_value) -- a small
-    p-value (e.g. < 0.05) means fit is NOT a statistically adequate
-    description of those events; see adr/0012 for why this check exists
-    and matters before trusting a fit for integration.
+    Erecoil events.
 
+    See adr/0012 for why this check exists and matters before trusting a
+    fit for integration.
+
+    Parameters
+    ----------
+    fit : erecoil_fit.PErecoilFit
+        The fit to check.
+    erecoil_events : array_like
+        The real calibration events themselves, or a synthetic sample
+        drawn from the fuller, noisier
+        `erecoil_table.PErecoilTable.sample()` it was meant to summarize.
+        See Notes for the assumption this makes when `fit` has a delta
+        line.
+
+    Returns
+    -------
+    scipy.stats.KstestResult or similar
+        ``(statistic, pvalue)``, restricted to
+        ``[min(erecoil_events), max(erecoil_events)]`` (the fit's
+        conditional shape there; this is independent of fit's own
+        normalization range). A small p-value (e.g. < 0.05) means `fit`
+        is NOT a statistically adequate description of those events. See
+        Notes for how this is computed when `fit` has a delta line.
+
+    Notes
+    -----
     A fit with no delta line goes through the classical one-sample KS
     test unchanged.
 

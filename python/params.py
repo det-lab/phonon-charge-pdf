@@ -29,12 +29,29 @@ REQUIRED_KEYS = ("k", "Z", "F0_NR", "F0_ER", "eps", "V",
 
 
 def load_params(path):
-    """Read a flat TOML parameter file into a plain dict, keyed exactly as
-    `generate_events`/`Ppq_compiled` expect. Raises ValueError if any of
-    REQUIRED_KEYS is missing -- this is meant to be a complete physics
-    parameter set, not a partial override, so a typo'd or truncated file
-    fails loudly here rather than as a missing-keyword TypeError several
-    calls downstream."""
+    """Read a flat TOML parameter file into a plain dict.
+
+    Keyed exactly as `generate_events`/`Ppq_compiled` expect -- this is
+    meant to be a complete physics parameter set, not a partial override,
+    so a typo'd or truncated file fails loudly here rather than as a
+    missing-keyword TypeError several calls downstream.
+
+    Parameters
+    ----------
+    path : str or os.PathLike
+        Path to a TOML file containing every key in `REQUIRED_KEYS`.
+
+    Returns
+    -------
+    dict
+        `k, Z, F0_NR, F0_ER, eps, V, p0, p10, q0, q10` as floats,
+        `ep_range`/`eq_range` as 2-tuples.
+
+    Raises
+    ------
+    ValueError
+        If any key in `REQUIRED_KEYS` is missing from the file.
+    """
     with open(path, "rb") as f:
         params = tomllib.load(f)
     missing = [key for key in REQUIRED_KEYS if key not in params]
@@ -46,12 +63,27 @@ def load_params(path):
 
 
 def save_params(params, path):
-    """Write `params` as flat TOML. `params` must already have every
-    REQUIRED_KEYS entry -- the same completeness contract as load_params,
-    enforced here too so a file this function writes is always one
-    load_params can read back. Lazily imports tomli_w (write-only; no
-    stdlib equivalent exists even on Python >= 3.11) so importing this
-    module, or calling load_params, never requires it."""
+    """Write `params` as flat TOML.
+
+    Lazily imports `tomli_w` (write-only; no stdlib equivalent exists even
+    on Python >= 3.11) so importing this module, or calling `load_params`,
+    never requires it.
+
+    Parameters
+    ----------
+    params : dict
+        Must already have every `REQUIRED_KEYS` entry -- the same
+        completeness contract as `load_params`, enforced here too so a
+        file this function writes is always one `load_params` can read
+        back.
+    path : str or os.PathLike
+        Path to write the TOML file to.
+
+    Raises
+    ------
+    ValueError
+        If any key in `REQUIRED_KEYS` is missing from `params`.
+    """
     missing = [key for key in REQUIRED_KEYS if key not in params]
     if missing:
         raise ValueError(f"refusing to save an incomplete parameter set, missing {missing}")
