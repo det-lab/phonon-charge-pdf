@@ -390,8 +390,16 @@ class PErecoilFit:
     valid_max : float, optional
         Upper bound of the range this fit is trusted over. Default
         `erecoil_max`.
-    detector, band, calibration_source, source : str, optional
-        Provenance metadata, not used in evaluation.
+    detector : str, optional
+        Which physical detector this fit describes. Not used in evaluation.
+    band : str, optional
+        Which band ("NR" or "ER") this fit describes. Not used in evaluation.
+    calibration_source : str, optional
+        What calibration data/line this fit was derived from (e.g.
+        "Ba-133 (simulated)" or "Cf-252"). Not used in evaluation.
+    source : str, optional
+        Free-text note on how/where this particular fit object was
+        produced (e.g. "docs worked example"). Not used in evaluation.
     chi2_dof : optional
         Fit-quality metadata, not used in evaluation.
     is_closed_form : bool, optional
@@ -969,8 +977,18 @@ def fit_sum_of_exponentials(erecoil, counts, raw_n_per_bin, *, n_terms=2, detect
         fixed, see adr/0012's own investigation history.
     n_terms : int, optional
         Number of exponential terms. Default 2.
-    detector, band, calibration_source, source : str, optional
-        Provenance metadata, passed through to the returned `PErecoilFit`.
+    detector : str, optional
+        Which physical detector this fit describes, passed through to
+        the returned `PErecoilFit`.
+    band : str, optional
+        Which band ("NR" or "ER") this fit describes, passed through to
+        the returned `PErecoilFit`.
+    calibration_source : str, optional
+        What calibration data/line this fit was derived from, passed
+        through to the returned `PErecoilFit`.
+    source : str, optional
+        Free-text note on how/where this particular fit object was
+        produced, passed through to the returned `PErecoilFit`.
     n_restarts : int, optional
         Number of random multi-start fit attempts. Default 30. See Notes.
     rng : numpy.random.Generator, optional
@@ -1102,8 +1120,18 @@ def fit_turnon_times_sum_of_exponentials(erecoil, counts, raw_n_per_bin, erecoil
         against during model selection -- see Notes.
     n_terms : int, optional
         Number of exponential terms. Default 2.
-    detector, band, calibration_source, source : str, optional
-        Provenance metadata, passed through to the returned `PErecoilFit`.
+    detector : str, optional
+        Which physical detector this fit describes, passed through to
+        the returned `PErecoilFit`.
+    band : str, optional
+        Which band ("NR" or "ER") this fit describes, passed through to
+        the returned `PErecoilFit`.
+    calibration_source : str, optional
+        What calibration data/line this fit was derived from, passed
+        through to the returned `PErecoilFit`.
+    source : str, optional
+        Free-text note on how/where this particular fit object was
+        produced, passed through to the returned `PErecoilFit`.
     n_restarts : int, optional
         Fit attempts per rng seed. Default 150.
     n_seeds : int, optional

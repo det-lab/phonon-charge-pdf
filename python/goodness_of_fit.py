@@ -207,11 +207,22 @@ def make_ridge_breakpoints_NR(*, k, Z, eps, V,
 
     Parameters
     ----------
-    k, Z, eps, V, p0, p10, q0, q10 : float
-        Detector parameters, matching the PDF being integrated. The
-        Lindhard yield model Y(Erecoil, k, Z) is used here; see
-        make_ridge_breakpoints_ER for the electron-recoil band (Y = 1,
-        no k/Z).
+    k : float
+        Lindhard yield parameter, passed to `Y`.
+    Z : float
+        Target material's atomic number, passed to `Y`.
+    eps : float
+        Mean energy per electron/hole pair (keV), passed to `sigp`.
+    V : float
+        Detector bias voltage (V), passed to `sigp`.
+    p0 : float
+        Phonon-resolution floor (sigma at Erecoil = 0, keV), passed to `sigp`.
+    p10 : float
+        Phonon resolution at the Ba-133 calibration line (keV), passed to `sigp`.
+    q0 : float
+        Charge-resolution floor (sigma at Erecoil = 0, keV), passed to `sigq`.
+    q10 : float
+        Charge resolution at the Ba-133 calibration line (keV), passed to `sigq`.
     erecoil_max : float
         Upper end of the tabulated Erecoil range (keV); must comfortably
         exceed the largest Ep of interest.
@@ -244,9 +255,18 @@ def make_ridge_breakpoints_ER(*, eps, V,
 
     Parameters
     ----------
-    eps, V, p0, p10, q0, q10 : float
-        Detector parameters, matching the PDF being integrated. See
-        `make_ridge_breakpoints_NR`.
+    eps : float
+        Mean energy per electron/hole pair (keV), passed to `sigp`.
+    V : float
+        Detector bias voltage (V), passed to `sigp`.
+    p0 : float
+        Phonon-resolution floor (sigma at Erecoil = 0, keV), passed to `sigp`.
+    p10 : float
+        Phonon resolution at the Ba-133 calibration line (keV), passed to `sigp`.
+    q0 : float
+        Charge-resolution floor (sigma at Erecoil = 0, keV), passed to `sigq`.
+    q10 : float
+        Charge resolution at the Ba-133 calibration line (keV), passed to `sigq`.
     erecoil_max : float
         Upper end of the tabulated Erecoil range (keV); must comfortably
         exceed the largest Ep of interest.
