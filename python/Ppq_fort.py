@@ -245,12 +245,16 @@ class Ppq_compiled:
         return [t for t in (self.Ppq_table_NR, self.Ppq_table_ER) if t is not None]
 
     def __reduce__(self):
-        """adr/0008 item 1: fail loudly, not slowly. Ppq_compiled holds the
-        dataset and normalization tables, so passing it (or a bound method,
-        or anything with it in args=) to a multiprocessing/MPIPool sends
-        all of that, pickled, with every single walker evaluation -- the
-        documented pattern (docs/mcmc.md, "Running in parallel") builds one
-        per worker process instead, and pools only theta."""
+        """Never called directly -- pickle calls this automatically whenever
+        something tries to serialize this object, which is exactly what a
+        multiprocessing/MPI pool does to every argument it sends to a
+        worker. Overridden to fail loudly instead of silently succeeding
+        (adr/0008 item 1): Ppq_compiled holds the dataset and normalization
+        tables, so passing it (or a bound method, or anything with it in
+        args=) to a pool would pickle and ship all of that with every
+        single walker evaluation -- the documented pattern (docs/mcmc.md,
+        "Running in parallel") builds one per worker process instead, and
+        pools only theta."""
         raise TypeError(
             "Ppq_compiled holds the dataset and tables; don't pass it to a pool. "
             "Build one per worker process (initializer / every MPI rank), and give "

@@ -677,6 +677,47 @@ class NormInterpolator:
                        fixed=json.loads(f.attrs["fixed_json"]), source=path,
                        perecoil=json.loads(f.attrs["perecoil_json"]))
 
+    @classmethod
+    def describe(cls, path):
+        """A dict summarizing a built table's own HDF5 file without the
+        cost of loading and Chebyshev-fitting its (possibly large) values
+        array: band, the box it covers and how many nodes per axis,
+        ep_range/eq_range, fixed parameters (Z/eps), the integration
+        tolerance it was built with (epsrel/epsabs), which PErecoil
+        spectrum it was built against (closed_form, or a fit's own
+        detector/calibration_source/sha256 -- see perecoil_json), the
+        worst achieved error_estimate (the Gauss-Legendre doubling
+        residual merge() records -- a numerical-convergence diagnostic,
+        not a statistical uncertainty on the PErecoil model; see merge()'s
+        own comment), and build provenance (library_version, git_commit,
+        created, n_missing at merge time).  Needs no Fortran library
+        loaded, unlike actually querying the table."""
+        h5py = _h5py()
+        with h5py.File(path, "r") as f:
+            spec = json.loads(f.attrs["spec_json"])
+            axes = json.loads(f.attrs["axes"])
+            errs = f["error_estimate"][:]
+            return {
+                "path": path,
+                "format_version": int(f.attrs.get("format_version", 1)),
+                "band": str(f.attrs["band"]),
+                "axes": axes,
+                "box": {a: (float(f["nodes"][a][0]), float(f["nodes"][a][-1])) for a in axes},
+                "n_nodes": {a: len(f["nodes"][a]) for a in axes},
+                "ep_range": tuple(float(x) for x in f.attrs["ep_range"]),
+                "eq_range": tuple(float(x) for x in f.attrs["eq_range"]),
+                "fixed": json.loads(f.attrs["fixed_json"]),
+                "epsrel": spec.get("epsrel"),
+                "epsabs": spec.get("epsabs"),
+                "perecoil": json.loads(f.attrs["perecoil_json"]),
+                "max_error_estimate": (float(np.nanmax(np.abs(errs)))
+                                       if np.any(~np.isnan(errs)) else float("nan")),
+                "n_missing": int(f.attrs.get("n_missing", 0)),
+                "library_version": str(f.attrs.get("library_version", "")),
+                "git_commit": str(f.attrs.get("git_commit", "")),
+                "created": str(f.attrs.get("created", "")),
+            }
+
     def _coords(self, k, Z, F0, eps, V, p0, p10, q0, q10):
         for name, given in (("Z", Z), ("eps", eps)):
             if given is not None and name in self.fixed and abs(given - self.fixed[name]) > 1e-12 * max(1.0, abs(given)):
@@ -1136,6 +1177,9 @@ def main(argv=None):
     p.add_argument("table", help="an .h5 normalization table built with --perecoil-fit-json")
     p.add_argument("out", help="path to write the recovered fit JSON to")
 
+    p = sub.add_parser("inspect", help="print a built table's band, box, PErecoil fit, and provenance")
+    p.add_argument("table", help="an .h5 normalization table")
+
     a = ap.parse_args(argv)
     expand = lambda pats: sorted({f for pat in pats for f in (glob.glob(pat) or [pat])})
 
@@ -1180,6 +1224,8 @@ def main(argv=None):
     elif a.cmd == "export-fit-json":
         export_fit_json(a.table, a.out)
         print(f"wrote {a.out}")
+    elif a.cmd == "inspect":
+        print(json.dumps(NormInterpolator.describe(a.table), indent=2))
 
 
 if __name__ == "__main__":

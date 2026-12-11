@@ -25,7 +25,9 @@ generating or describing simulated events — you need `Ppq_compiled` (see
 Note the keyword there is `PErecoil_fit_NR`/`PErecoil_fit_ER`, not the bare `PErecoil_NR`/
 `PErecoil_ER` above — not a typo: `Ppq_compiled` only ever accepts a `PErecoilFit` (adr/0012
 found a plain table reintroduces a precision floor for the compiled quadrature path),
-while `generate_events` accepts either a `PErecoilFit` or a `PErecoilTable`.
+while `generate_events` accepts either a `PErecoilFit` or a `PErecoilTable` (see
+[Generating events from a table instead of a fit](python-events.md#generating-events-from-a-table-instead-of-a-fit)
+for why, and a worked example).
 Three ways to get it, easiest first:
 
 | Option | Command |
