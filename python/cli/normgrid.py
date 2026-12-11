@@ -993,18 +993,21 @@ def _parse_kv_ints(items):
 def _perecoil_from_fit_json(path):
     """None -> closed form; else build an erecoil_fit.PErecoilFit from the
     small JSON file at `path` -- {"a": [...], "b": [...], "C": ...,
-    "erecoil_max": ..., "family": "sum_of_exponentials_plus_const",
-    "detector": "", "calibration_source": "", "source": "", "valid_min":
-    ..., "valid_max": ...} (family/detector/calibration_source/source/
-    valid_min/valid_max optional; "x_on"/"w_on" also optional, required
-    only if "family" is "turnon_times_sum_of_exponentials_plus_const" --
-    see adr/0016-perecoil-valid-region-and-turnon-family.md; "x0_off"/
-    "w0_off" (a turn-off, required together if "C" is non-zero),
-    "e_line"/"w_line" (a single monoenergetic line, required together),
-    the seven "bump_..." fields (an erf-windowed two-exponential bump,
-    required together -- adr/0019), and the three "gauss_..." fields (a
-    Gaussian line, required together -- adr/0020) are independent
-    optional additions on top -- see adr/0018) -- and return its own
+    "erecoil_max": ..., "detector": "", "calibration_source": "",
+    "source": "", "valid_min": ..., "valid_max": ...}
+    (detector/calibration_source/source/valid_min/valid_max optional;
+    "x_on"/"w_on" also optional -- built into a `erecoil_fit.TurnOn` term,
+    which is what makes the resulting fit's own `family` read as
+    turnon_times_sum_of_exponentials_plus_const, see
+    adr/0016-perecoil-valid-region-and-turnon-family.md; "x0_off"/
+    "w0_off" (a turn-off, built into a `TurnOff` term, required together
+    if "C" is non-zero), "e_line"/"w_line" (a single monoenergetic line,
+    built into a `DeltaLine` term, required together), the seven
+    "bump_..." fields (an erf-windowed two-exponential bump, built into
+    a `Bump` term, required together -- adr/0019), and the three
+    "gauss_..." fields (a Gaussian line, built into a `GaussLine` term,
+    required together -- adr/0020) are independent optional additions
+    on top -- see adr/0018) -- and return its own
     perecoil_identity(), plus `fit_json_path`/`fit_json` (adr/0014): the
     path exactly as given here, and the JSON file's parsed contents,
     verbatim (raw a/b/C, erecoil_max, metadata) -- so a table built from
@@ -1026,16 +1029,26 @@ def _perecoil_from_fit_json(path):
     if path is None:
         return {"kind": "closed_form"}
     sys.path.insert(0, _PYTHON_DIR)
-    from erecoil_fit import PErecoilFit
+    from erecoil_fit import PErecoilFit, TurnOn, TurnOff, DeltaLine, Bump, GaussLine
     with open(path) as f:
         spec = json.load(f)
-    kwargs = {k: spec[k] for k in ("detector", "calibration_source", "source", "family", "band",
-                                  "valid_min", "valid_max", "x_on", "w_on",
-                                  "x0_off", "w0_off", "e_line", "w_line",
-                                  "bump_amplitude", "bump_onset", "bump_offset", "bump_edge_width",
-                                  "bump_decay_1", "bump_decay_2", "bump_decay_mix",
-                                  "gauss_amplitude", "gauss_mu", "gauss_sigma") if k in spec}
-    fit = PErecoilFit(spec["a"], spec["b"], spec["C"], erecoil_max=spec["erecoil_max"], **kwargs)
+    kwargs = {k: spec[k] for k in ("detector", "calibration_source", "source", "band",
+                                  "valid_min", "valid_max") if k in spec}
+    terms = []
+    if "x_on" in spec:
+        terms.append(TurnOn(spec["x_on"], spec["w_on"]))
+    if "x0_off" in spec:
+        terms.append(TurnOff(spec["x0_off"], spec["w0_off"]))
+    if "e_line" in spec:
+        terms.append(DeltaLine(spec["e_line"], spec["w_line"]))
+    if "bump_amplitude" in spec:
+        terms.append(Bump(spec["bump_amplitude"], spec["bump_onset"], spec["bump_offset"],
+                          spec["bump_edge_width"], spec["bump_decay_1"], spec["bump_decay_2"],
+                          spec["bump_decay_mix"]))
+    if "gauss_amplitude" in spec:
+        terms.append(GaussLine(spec["gauss_amplitude"], spec["gauss_mu"], spec["gauss_sigma"]))
+    fit = PErecoilFit(spec["a"], spec["b"], spec["C"], erecoil_max=spec["erecoil_max"],
+                      terms=terms, **kwargs)
     return {**fit.perecoil_identity(), "fit_json_path": str(path), "fit_json": spec}
 
 
