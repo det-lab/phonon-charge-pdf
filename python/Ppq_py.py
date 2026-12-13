@@ -661,7 +661,17 @@ def integrate_inspect(g, Ep, Eq, Erecoil_peak, erecoil_step, erecoil_bounds=None
         erecoil_integrand_arr = np.zeros(np.size(erecoil_arr))
         for idx, erecoil in enumerate(erecoil_arr):
             erecoil_integrand_arr[idx] = g(erecoil, Ep, Eq)
-        nonZero_idx = np.where(erecoil_integrand_arr > 0)[0]
+        # A genuinely decaying tail (e.g. a sum of exponentials) essentially
+        # never hits exact 0.0 in float64 before the hardware underflows
+        # (~1e-308) -- comparing against exact 0 below would keep this loop
+        # growing the window past any physically meaningful point, right up
+        # to erecoil_hi, even when the tail is many orders of magnitude
+        # below anything that could affect the integral. Same 1e-12 relative
+        # precision quad() is asked for below (and in the narrower-than-
+        # erecoil_step fallback above) finds "negligible" where it actually
+        # is instead of waiting on literal underflow.
+        integrand_floor = 1e-12 * erecoil_integrand_arr.max()
+        nonZero_idx = np.where(erecoil_integrand_arr > integrand_floor)[0]
         if len(nonZero_idx) == 0 or nonZero_idx[-1] + 5 < len(erecoil_arr) - 1:
             break
         if erecoil_hi is not None and maxx >= erecoil_hi:

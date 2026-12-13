@@ -67,6 +67,30 @@ for name, centers, sigma, erecoil_step in CASES:
           f"{len(peaks)} range(s))")
     failures += 0 if ok else 1
 
+# A slowly-decaying two-sided exponential peak, centered well away from
+# both edges of erecoil_bounds: unlike the Gaussian cases above, this never
+# underflows to exact 0.0 before erecoil_bounds' own edge (exp(-30) is
+# ~9e-14, nowhere near float64's ~1e-308 underflow), but is utterly
+# negligible (<1e-12 relative) well before it. Comparing against exact 0
+# would make the scan keep widening right up to erecoil_bounds[1] and raise
+# OutOfBoxError ("needs to extend past...") even though no real mass sits
+# out there -- this is the regression this case guards against.
+def exp_tail(er, ep, eq):
+    return np.exp(-abs(er - 20.0))
+
+try:
+    result = integrate_inspect(exp_tail, 20.0, 20.0, 20.0, 0.1, erecoil_bounds=(0.0, 50.0))
+    integral, peaks = result["value"], result["peaks"]
+    expected = 2.0  # integral_-inf^inf exp(-|x|) dx = 2; the x<0 tail excluded by minx=0 is exp(-20), negligible
+    ok = abs(integral - expected) < 1e-6 and peaks[0]["maxx"] < 50.0
+    detail = "" if ok else f"integral={integral}, peaks={peaks}"
+except Exception as e:
+    ok = False
+    detail = f"raised {type(e).__name__}: {e}"
+status = "PASS" if ok else "FAIL"
+print(f"{status}  {'slow exponential tail':20s}: {'ok' if ok else detail}")
+failures += 0 if ok else 1
+
 if failures:
     print(f"\n{failures} case(s) FAILED")
     sys.exit(1)
