@@ -139,8 +139,13 @@ ENV FPM_LDFLAGS='-fopenmp -Wl,-rpath,\$ORIGIN -Wl,--enable-new-dtags'
 # The compiler is invoked as `flang`: the flang-new name was dropped in
 # LLVM 20.  -fdo-concurrent-to-openmp=host parallelizes the do concurrent
 # loops via the OpenMP runtime; without it they compile to serial loops.
-RUN LD_LIBRARY_PATH="" fpm test --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host -cpp" \
-    && LD_LIBRARY_PATH="" fpm install --prefix=. --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host -cpp"
+# -fPIC: this flang build doesn't default to position-independent code --
+# without it, linking libphonon_charge_pdf.so fails with "relocation
+# R_X86_64_PC32 against symbol `fit_registry` can not be used when making
+# a shared object" (same issue build.yml's own flang/snowstep-llvm CI rows
+# already carry -fPIC for).
+RUN LD_LIBRARY_PATH="" fpm test --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host -fPIC -cpp" \
+    && LD_LIBRARY_PATH="" fpm install --prefix=. --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host -fPIC -cpp"
 
 # Needed to find the appropriate .so files from within python
 ENV LD_LIBRARY_PATH=/home/jovyan/lib:$LD_LIBRARY_PATH
