@@ -121,8 +121,8 @@ jobs:
         id: bump
         run: |
           NEW_TAG="${{ github.ref_name }}"
-          OLD="$(grep -o 'phonon-charge-pdf-llvm:v[0-9][0-9A-Za-z.+-]*' slurm/pull_container.job)"
-          sed -i "s|$OLD|phonon-charge-pdf-llvm:$NEW_TAG|" slurm/pull_container.job
+          OLD="$(grep -o 'phonon-charge-pdf-llvm:v[0-9][0-9A-Za-z.+-]*' table_building/slurm/pull_container.job)"
+          sed -i "s|$OLD|phonon-charge-pdf-llvm:$NEW_TAG|" table_building/slurm/pull_container.job
           if git diff --quiet; then
             echo "changed=false" >> "$GITHUB_OUTPUT"
           else
@@ -139,7 +139,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git checkout -b "$BRANCH"
-          git commit -am "slurm: bump pull_container.job's default image to ${{ steps.bump.outputs.new_tag }}"
+          git commit -am "table_building/slurm: bump pull_container.job's default image to ${{ steps.bump.outputs.new_tag }}"
           git push origin "$BRANCH"
           gh pr create --repo "$GITHUB_REPOSITORY" --base develop --head "$BRANCH" \
             --title "Bump pull_container.job's default image to ${{ steps.bump.outputs.new_tag }}" \
