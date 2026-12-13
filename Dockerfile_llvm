@@ -115,8 +115,13 @@ ENV FPM_LDFLAGS='-fopenmp -Wl,-rpath,\$ORIGIN -Wl,--enable-new-dtags'
 # LD_LIBRARY_PATH is cleared for the compile: the Intel packages in the
 # conda env put their own (stripped) libLLVM on the path at activation,
 # which breaks the system flang with a symbol lookup error.
-RUN LD_LIBRARY_PATH="" fpm test --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host -cpp" \
-    && LD_LIBRARY_PATH="" fpm install --prefix=. --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host -cpp"
+# -fPIC: this flang build doesn't default to position-independent code --
+# without it, linking libphonon_charge_pdf.so fails with "relocation
+# R_X86_64_PC32 against symbol `fit_registry` can not be used when making
+# a shared object" (same issue build.yml's own flang/snowstep-llvm CI rows
+# already carry -fPIC for).
+RUN LD_LIBRARY_PATH="" fpm test --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host -fPIC -cpp" \
+    && LD_LIBRARY_PATH="" fpm install --prefix=. --compiler flang --profile release --flag "-O3 -fopenmp -fdo-concurrent-to-openmp=host -fPIC -cpp"
 
 # Needed to find the appropriate .so files from within python
 ENV LD_LIBRARY_PATH=/app/lib:$LD_LIBRARY_PATH
