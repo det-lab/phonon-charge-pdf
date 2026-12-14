@@ -224,6 +224,37 @@ one name resolves to a real `PErecoilFit`, usable unchanged for
 (`event_generator.py`'s `PErecoil_NR`/`PErecoil_ER`) -- see
 `adr/0021-perecoil-fit-registry-and-loader.md`.
 
+## Finding a fit's own safe Ep/Eq floor: `python/cli/boxsearch.py`
+
+A table's `ep_range`/`eq_range` is a shared box across every fit of a band, but each
+`PErecoil` fit's own `valid_min`/`valid_max` (adr/0016) differs by detector, and
+`Ppq_compiled`'s region check only validates a mode's own located position -- not the
++/-8 sigma integration window built around it, which can poke past `valid_min`/`valid_max`
+at one node and turn the whole window's integral quietly `NaN` there (see
+`adr/0025-boxsearch-per-fit-ep-eq-floor.md`). `boxsearch.py` finds each fit's actual safe
+floor with the same `make-spec`/`chunks`/`run`/`merge` shape as `normgrid.py`:
+
+```bash
+python python/cli/boxsearch.py make-spec --band ER --out search_ER.json     # --fits defaults to every registry fit
+python python/cli/boxsearch.py chunks search_ER.json --size 500
+python python/cli/boxsearch.py run --spec search_ER.json --start 0 --stop 500 --out res_0.txt
+python python/cli/boxsearch.py merge --spec search_ER.json --results 'res_*.txt' --out box_ranges_ER.json
+```
+
+`box_ranges_ER.json` maps each fit name to `{ep_min, eq_min, valid_min, valid_max,
+grid_hi, n_points, n_unsafe, hit_grid_edge}` -- `ep_min`/`eq_min` is this fit's safe floor
+(a dense sweep, not a bisection: a simple bisection was found to silently walk past a real
+non-monotonic unsafe pocket for two detectors). `hit_grid_edge: true` means the search
+window itself was too small for that fit; re-run it with a larger `--grid-max`/
+`--grid-span` (or `GRID_MAX`/`GRID_SPAN` on the Slurm wrapper below). This is a reusable
+tool, not a one-off: `--fits` with no arguments re-derives the search from whatever is
+currently in `python/erecoil_fits/`, so re-run it whenever those fits change.
+
+**On a Slurm cluster** use `table_building/slurm/submit_boxsearch.sh` (mirrors
+`submit_alderaan.sh`'s `PDF_SIF`/`PDF_NATIVE`/account/partition conventions) -- unlike
+table building, `boxsearch.py` is pure Python (`python/Ppq_py.py`, no Fortran bindings at
+all), so `PDF_NATIVE=1` needs only a Python env with numpy/scipy, no compiled library.
+
 ## Fits and MCMC with the tables
 
 A table covers a fixed box of parameters and never extrapolates, so the rule for a fit or
