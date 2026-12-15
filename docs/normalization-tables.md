@@ -255,6 +255,32 @@ currently in `python/erecoil_fits/`, so re-run it whenever those fits change.
 table building, `boxsearch.py` is pure Python (`python/Ppq_py.py`, no Fortran bindings at
 all), so `PDF_NATIVE=1` needs only a Python env with numpy/scipy, no compiled library.
 
+### Current committed results and the adopted floor per calibration source
+
+`table_building/specs/box_ranges_ER.json`/`box_ranges_NR.json` are the checked-in record
+of the full-grid (`--corners full`, `GRID_MAX=40.0`) search run on Alderaan, covering every
+registry fit as of 2026-12-15 -- re-run `boxsearch.py` and replace these files whenever
+`python/erecoil_fits/` changes.
+
+Each calibration source needs its own combination rule, because Cf-252 data is fit as an
+NR/ER mixture while Ba-133 is ER-only (no `_NR_Ba` fits exist):
+
+- **Ba (ER-only)**: use `box_ranges_ER.json`'s `*_ER_Ba` floor directly. `ep_min` ranges
+  8.5-20.5 keV, `eq_min` 4.5-10.5 keV across the 14 Ba detectors (`436_ER_Ba` is the
+  outlier at the top of both).
+- **Cf (NR/ER mixture)**: the adopted floor per detector is
+  `max(ep_min of *_ER_Cf, ep_min of *_NR_Cf)` (and the same for `eq_min`) -- the more
+  restrictive of the two, since both likelihoods must be safe simultaneously. In practice
+  this currently reduces to **just the ER floor**: every one of the 14 `*_NR_Cf` fits came
+  back with `n_unsafe: 0` across its entire searched grid (`ep_min`/`eq_min` sitting at the
+  grid's own lowest sampled point, `valid_min: 0.0`) -- the NR family's `TurnOn` term gates
+  the density to zero below threshold by construction, so there's no separate
+  "fit becomes untrustworthy" boundary for the +/-8 sigma window to run past the way ER's
+  smooth exponential model has one a few keV above zero. So Cf's floor is `*_ER_Cf`'s
+  `ep_min`/`eq_min` unchanged (3.5-11.5 keV / 1.5-5.5 keV across the 14 Cf detectors) --
+  the `max(...)` rule is kept explicit here rather than hardcoding "use ER" because it is
+  not guaranteed to stay non-binding after a future NR refit.
+
 ## Fits and MCMC with the tables
 
 A table covers a fixed box of parameters and never extrapolates, so the rule for a fit or

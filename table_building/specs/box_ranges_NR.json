@@ -1,0 +1,142 @@
+{
+  "402_NR_Cf": {
+    "ep_min": 0.5,
+    "eq_min": 0.5,
+    "valid_min": 0.0,
+    "valid_max": 207.6520214700004,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 0,
+    "hit_grid_edge": false
+  },
+  "405_NR_Cf": {
+    "ep_min": 0.5,
+    "eq_min": 0.5,
+    "valid_min": 0.0,
+    "valid_max": 195.81612453333335,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 0,
+    "hit_grid_edge": false
+  },
+  "413_NR_Cf": {
+    "ep_min": 0.5,
+    "eq_min": 0.5,
+    "valid_min": 0.0,
+    "valid_max": 1102.11091684,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 0,
+    "hit_grid_edge": false
+  },
+  "415_NR_Cf": {
+    "ep_min": 0.5,
+    "eq_min": 0.5,
+    "valid_min": 0.0,
+    "valid_max": 231.7248910400002,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 0,
+    "hit_grid_edge": false
+  },
+  "422_NR_Cf": {
+    "ep_min": 0.5,
+    "eq_min": 0.5,
+    "valid_min": 0.0,
+    "valid_max": 906.5937095400004,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 0,
+    "hit_grid_edge": false
+  },
+  "424_NR_Cf": {
+    "ep_min": 0.5,
+    "eq_min": 0.5,
+    "valid_min": 0.0,
+    "valid_max": 231.2697867800002,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 0,
+    "hit_grid_edge": false
+  },
+  "425_NR_Cf": {
+    "ep_min": 0.5,
+    "eq_min": 0.5,
+    "valid_min": 0.0,
+    "valid_max": 312.25778360000004,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 0,
+    "hit_grid_edge": false
+  },
+  "426_NR_Cf": {
+    "ep_min": 0.5,
+    "eq_min": 0.5,
+    "valid_min": 0.0,
+    "valid_max": 196.74053857333345,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 0,
+    "hit_grid_edge": false
+  },
+  "432_NR_Cf": {
+    "ep_min": 0.5,
+    "eq_min": 0.5,
+    "valid_min": 0.0,
+    "valid_max": 244.91291806000012,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 0,
+    "hit_grid_edge": false
+  },
+  "434_NR_Cf": {
+    "ep_min": 0.5,
+    "eq_min": 0.5,
+    "valid_min": 0.0,
+    "valid_max": 250.70966928000024,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 0,
+    "hit_grid_edge": false
+  },
+  "435_NR_Cf": {
+    "ep_min": 0.5,
+    "eq_min": 0.5,
+    "valid_min": 0.0,
+    "valid_max": 239.49391940333348,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 0,
+    "hit_grid_edge": false
+  },
+  "436_NR_Cf": {
+    "ep_min": 0.5,
+    "eq_min": 0.5,
+    "valid_min": 0.0,
+    "valid_max": 218.0957418800001,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 0,
+    "hit_grid_edge": false
+  },
+  "444_NR_Cf": {
+    "ep_min": 0.5,
+    "eq_min": 0.5,
+    "valid_min": 0.0,
+    "valid_max": 235.96356425000033,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 0,
+    "hit_grid_edge": false
+  },
+  "445_NR_Cf": {
+    "ep_min": 0.5,
+    "eq_min": 0.5,
+    "valid_min": 0.0,
+    "valid_max": 287.28970970000023,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 0,
+    "hit_grid_edge": false
+  }
+}
