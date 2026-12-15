@@ -31,6 +31,12 @@ def check(name, cond, detail=""):
         failures.append(name)
 
 
+check("_CAN_FORK matches the platform (Linux: fork-per-point; elsewhere: subprocess-relaunch)",
+      bs._CAN_FORK == (hasattr(os, "fork") and sys.platform.startswith("linux")))
+print(f"(run_range below will exercise the {'fork' if bs._CAN_FORK else 'subprocess-relaunch'} path "
+     f"on this platform -- see adr/0026)")
+
+
 # ---------------------------------------------------------------------------
 # Grid / index bookkeeping
 # ---------------------------------------------------------------------------

@@ -29,10 +29,15 @@ Pipeline (mirrors normgrid.py's make-spec/chunks/run/merge):
               corner of the band's resolution box (normgrid.default_box),
               crash-tolerant and resumable -- a point whose peak lands
               outside the fit's valid region calls normgrid.fatal()
-              (adr/0017, os._exit, uncatchable by design), so the worker
-              restarts past it and records it as unsafe directly (no
-              ambiguity the way a GLConvergenceError has in normgrid.py:
-              here the crash itself *is* the verdict)
+              (adr/0017, os._exit, uncatchable by design), so the crash
+              itself *is* the verdict, recorded as unsafe directly (no
+              ambiguity the way a GLConvergenceError has in normgrid.py).
+              On Linux, each point's check runs in an os.fork()'d child
+              (cheap: no re-import), so a crash costs only reaping that
+              child; elsewhere (no fork, e.g. macOS) it falls back to
+              relaunching a `_worker` subprocess per crash -- correct
+              either way, just slower wherever nearly every point crashes
+              (a fit's non-monotonic unsafe pocket; see adr/0026)
   merge       combine result files into {fit_name: {ep_min, eq_min, ...}},
               refusing to finish a fit whose unsafe region still touches
               the grid's own far corner (--grid-max was too small for it)
@@ -51,6 +56,7 @@ import os
 import subprocess
 import sys
 import time
+import traceback
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -221,40 +227,95 @@ def _worker(spec_path, out, todo_path, progress_path):
         _append(out, i, safe)
 
 
+# A point whose check is unsafe calls normgrid.fatal() (os._exit,
+# adr/0017) -- uncatchable by design, so whatever process ran it dies
+# immediately. On Linux, os.fork() isolates each point's check in a
+# child that costs almost nothing to spin up (copy-on-write, no
+# re-import), so a crash only costs reaping that child -- not
+# relaunching a whole Python process, previously the dominant cost in a
+# fit's non-monotonic unsafe pockets, where nearly every point crashes
+# (see adr/0026). macOS is deliberately excluded: numpy/scipy builds
+# linked against Accelerate can use Grand Central Dispatch internally,
+# and forking a process that has ever touched GCD is a known hang/crash
+# hazard -- the same reason CPython's multiprocessing switched macOS's
+# default start method from "fork" to "spawn" in 3.8. Alderaan, where
+# this tool actually needs to scale, is Linux, so nothing is lost in
+# practice; macOS (local dev/testing) just takes the slower, always-safe
+# fallback below.
+_CAN_FORK = hasattr(os, "fork") and sys.platform.startswith("linux")
+
+
+def _fork_check(spec, fit, ep, eq, corners):
+    """Run is_safe for one point in a freshly forked child; return
+    whether it survived. The child never returns normally -- os._exit
+    (not sys.exit) skips Python's interpreter shutdown, so a duplicated,
+    not-yet-flushed stdio buffer inherited from the parent at fork time
+    is never flushed a second time."""
+    pid = os.fork()
+    if pid == 0:
+        try:
+            is_safe(spec["band"], fit, ep, eq, spec["erecoil_step"], corners)
+        except Exception:
+            traceback.print_exc()  # an unexpected (non-fatal()) failure -- keep it visible, then treat as unsafe
+            os._exit(1)
+        os._exit(0)
+    _, status = os.waitpid(pid, 0)
+    return os.WIFEXITED(status) and os.WEXITSTATUS(status) == 0
+
+
 def run_range(spec_path, start, stop, out, quiet=False):
     """Evaluate points [start, stop) into `out`, skipping any already done.
     A point whose check calls normgrid.fatal() (os._exit -- an unsafe
-    corner, adr/0017) kills the worker process; the point that was being
-    checked when that happened (the progress file) is recorded as unsafe
-    directly -- unlike normgrid.py's run_range, a crash here is never
-    ambiguous, so there is no nan/--retry-failed case to carry over."""
+    corner, adr/0017) kills whatever process ran it; unlike normgrid.py's
+    own run_range (which has a GLConvergenceError's nan/--retry-failed
+    case to carry over), a crash here is never ambiguous, so it's
+    recorded as unsafe directly, no retry. See _CAN_FORK's docstring for
+    which of the two crash-isolation mechanisms below actually runs."""
     spec = load_spec(spec_path)
     stop = min(stop, n_points(spec))
-    progress, todo_path = out + ".progress", out + ".todo"
-    attempted = set()
     t0 = time.time()
-    while True:
+
+    if _CAN_FORK:
+        corners = corners_for(spec)
+        fit_cache = {}
         done = read_results(out)
-        todo = [i for i in range(start, stop) if i not in attempted and i not in done]
-        if not todo:
-            break
-        with open(todo_path, "w") as f:
-            f.write(" ".join(map(str, todo)))
-        cmd = [sys.executable, os.path.abspath(__file__), "_worker", "--spec", spec_path,
-               "--out", out, "--todo", todo_path, "--progress", progress]
-        rc = subprocess.run(cmd).returncode
-        if rc == 0:
-            break
-        bad = int(open(progress).read())
-        attempted.add(bad)
-        _append(out, bad, False)
-        if not quiet:
-            name, ep, eq = coords_at(spec, bad)
-            print(f"point {bad} ({name} Ep={ep} Eq={eq}) unsafe (worker exit {rc}); recorded, continuing",
-                 flush=True)
-    for p in (progress, todo_path):
-        if os.path.exists(p):
-            os.remove(p)
+        for i in range(start, stop):
+            if i in done:
+                continue
+            name, ep, eq = coords_at(spec, i)
+            if name not in fit_cache:
+                fit_cache.clear()  # one fit's points are contiguous in the
+                fit_cache[name] = load_fit(name)  # flat index order
+            safe = _fork_check(spec, fit_cache[name], ep, eq, corners)
+            _append(out, i, safe)
+            if not safe and not quiet:
+                print(f"point {i} ({name} Ep={ep} Eq={eq}) unsafe; recorded, continuing", flush=True)
+    else:
+        progress, todo_path = out + ".progress", out + ".todo"
+        attempted = set()
+        while True:
+            done = read_results(out)
+            todo = [i for i in range(start, stop) if i not in attempted and i not in done]
+            if not todo:
+                break
+            with open(todo_path, "w") as f:
+                f.write(" ".join(map(str, todo)))
+            cmd = [sys.executable, os.path.abspath(__file__), "_worker", "--spec", spec_path,
+                   "--out", out, "--todo", todo_path, "--progress", progress]
+            rc = subprocess.run(cmd).returncode
+            if rc == 0:
+                break
+            bad = int(open(progress).read())
+            attempted.add(bad)
+            _append(out, bad, False)
+            if not quiet:
+                name, ep, eq = coords_at(spec, bad)
+                print(f"point {bad} ({name} Ep={ep} Eq={eq}) unsafe (worker exit {rc}); recorded, continuing",
+                     flush=True)
+        for p in (progress, todo_path):
+            if os.path.exists(p):
+                os.remove(p)
+
     done = read_results(out)
     n_done = sum(1 for i in range(start, stop) if i in done)
     if not quiet:
