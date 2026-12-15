@@ -1,0 +1,282 @@
+{
+  "402_ER_Ba": {
+    "ep_min": 18.5,
+    "eq_min": 9.5,
+    "valid_min": 8.72778918,
+    "valid_max": 450.0,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 918,
+    "hit_grid_edge": false
+  },
+  "402_ER_Cf": {
+    "ep_min": 7.5,
+    "eq_min": 3.5,
+    "valid_min": 3.239347,
+    "valid_max": 452.8056868,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 379,
+    "hit_grid_edge": false
+  },
+  "405_ER_Ba": {
+    "ep_min": 9.5,
+    "eq_min": 4.5,
+    "valid_min": 4.081483833333333,
+    "valid_max": 450.0,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 484,
+    "hit_grid_edge": false
+  },
+  "405_ER_Cf": {
+    "ep_min": 7.5,
+    "eq_min": 3.5,
+    "valid_min": 3.3940814000000006,
+    "valid_max": 816.8863311400005,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 379,
+    "hit_grid_edge": false
+  },
+  "413_ER_Ba": {
+    "ep_min": 9.5,
+    "eq_min": 4.5,
+    "valid_min": 4.05095738,
+    "valid_max": 450.0,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 484,
+    "hit_grid_edge": false
+  },
+  "413_ER_Cf": {
+    "ep_min": 3.5,
+    "eq_min": 1.5,
+    "valid_min": 1.42911786,
+    "valid_max": 1176.4056808800003,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 157,
+    "hit_grid_edge": false
+  },
+  "415_ER_Ba": {
+    "ep_min": 9.5,
+    "eq_min": 4.5,
+    "valid_min": 4.37109885,
+    "valid_max": 450.0,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 484,
+    "hit_grid_edge": false
+  },
+  "415_ER_Cf": {
+    "ep_min": 6.5,
+    "eq_min": 3.5,
+    "valid_min": 3.0648353333333342,
+    "valid_max": 912.7341885000002,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 342,
+    "hit_grid_edge": false
+  },
+  "422_ER_Ba": {
+    "ep_min": 8.5,
+    "eq_min": 4.5,
+    "valid_min": 3.609374793333333,
+    "valid_max": 450.0,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 438,
+    "hit_grid_edge": false
+  },
+  "422_ER_Cf": {
+    "ep_min": 4.5,
+    "eq_min": 2.5,
+    "valid_min": 2.0367209533333335,
+    "valid_max": 680.9379061466668,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 232,
+    "hit_grid_edge": false
+  },
+  "424_ER_Ba": {
+    "ep_min": 8.5,
+    "eq_min": 4.5,
+    "valid_min": 3.8790681466666666,
+    "valid_max": 450.0,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 448,
+    "hit_grid_edge": false
+  },
+  "424_ER_Cf": {
+    "ep_min": 6.5,
+    "eq_min": 2.5,
+    "valid_min": 2.5675664133333336,
+    "valid_max": 1401.7279470000026,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 273,
+    "hit_grid_edge": false
+  },
+  "425_ER_Ba": {
+    "ep_min": 9.5,
+    "eq_min": 4.5,
+    "valid_min": 4.059687693333334,
+    "valid_max": 450.0,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 484,
+    "hit_grid_edge": false
+  },
+  "425_ER_Cf": {
+    "ep_min": 3.5,
+    "eq_min": 1.5,
+    "valid_min": 1.3495615066666669,
+    "valid_max": 1045.6428129133346,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 157,
+    "hit_grid_edge": false
+  },
+  "426_ER_Ba": {
+    "ep_min": 10.5,
+    "eq_min": 4.5,
+    "valid_min": 4.510001450000001,
+    "valid_max": 450.0,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 485,
+    "hit_grid_edge": false
+  },
+  "426_ER_Cf": {
+    "ep_min": 4.5,
+    "eq_min": 2.5,
+    "valid_min": 1.9690949800000004,
+    "valid_max": 426.9722205833334,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 232,
+    "hit_grid_edge": false
+  },
+  "432_ER_Ba": {
+    "ep_min": 12.5,
+    "eq_min": 6.5,
+    "valid_min": 5.897404086666667,
+    "valid_max": 450.0,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 648,
+    "hit_grid_edge": false
+  },
+  "432_ER_Cf": {
+    "ep_min": 7.5,
+    "eq_min": 3.5,
+    "valid_min": 3.1280074933333335,
+    "valid_max": 1789.5286112900003,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 379,
+    "hit_grid_edge": false
+  },
+  "434_ER_Ba": {
+    "ep_min": 10.5,
+    "eq_min": 5.5,
+    "valid_min": 4.730925856666667,
+    "valid_max": 450.0,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 550,
+    "hit_grid_edge": false
+  },
+  "434_ER_Cf": {
+    "ep_min": 6.5,
+    "eq_min": 3.5,
+    "valid_min": 3.0537811133333337,
+    "valid_max": 2346.816474973334,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 342,
+    "hit_grid_edge": false
+  },
+  "435_ER_Ba": {
+    "ep_min": 10.5,
+    "eq_min": 5.5,
+    "valid_min": 4.769550766666667,
+    "valid_max": 450.0,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 550,
+    "hit_grid_edge": false
+  },
+  "435_ER_Cf": {
+    "ep_min": 6.5,
+    "eq_min": 3.5,
+    "valid_min": 2.7142819333333335,
+    "valid_max": 2122.2009368333343,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 342,
+    "hit_grid_edge": false
+  },
+  "436_ER_Ba": {
+    "ep_min": 20.5,
+    "eq_min": 10.5,
+    "valid_min": 9.582671323333333,
+    "valid_max": 286.07698388000006,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 1000,
+    "hit_grid_edge": false
+  },
+  "436_ER_Cf": {
+    "ep_min": 5.5,
+    "eq_min": 2.5,
+    "valid_min": 2.09135094,
+    "valid_max": 2240.2560904800002,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 238,
+    "hit_grid_edge": false
+  },
+  "444_ER_Ba": {
+    "ep_min": 12.5,
+    "eq_min": 6.5,
+    "valid_min": 5.748437326666666,
+    "valid_max": 450.0,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 648,
+    "hit_grid_edge": false
+  },
+  "444_ER_Cf": {
+    "ep_min": 11.5,
+    "eq_min": 4.5,
+    "valid_min": 4.543919819999999,
+    "valid_max": 1970.6918387700011,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 521,
+    "hit_grid_edge": false
+  },
+  "445_ER_Ba": {
+    "ep_min": 13.5,
+    "eq_min": 6.5,
+    "valid_min": 6.17876895,
+    "valid_max": 287.36777579999995,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 682,
+    "hit_grid_edge": false
+  },
+  "445_ER_Cf": {
+    "ep_min": 10.5,
+    "eq_min": 5.5,
+    "valid_min": 4.80991644,
+    "valid_max": 2098.0255454400003,
+    "grid_hi": 39.5,
+    "n_points": 1600,
+    "n_unsafe": 550,
+    "hit_grid_edge": false
+  }
+}
