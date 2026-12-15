@@ -477,11 +477,12 @@ def Ppq_inspect_NR(Ep, Eq,
         see `pq_given_Erecoil_NR`) -- e.g.
         `erecoil_fit.CF252_BIEXPONENTIAL_NR` or an
         `erecoil_table.PErecoilTable`. When it has an `erecoil_range` (a
-        `PErecoilTable` does), this function's own scan and
-        `integrate_inspect`'s window are both clipped to it, and
+        `PErecoilTable` does) or a `valid_min`/`valid_max` (a
+        `erecoil_fit.PErecoilFit` does, adr/0016), this function's own
+        scan and `integrate_inspect`'s window are both clipped to it, and
         `integrate_inspect` raises `normgrid.OutOfBoxError` rather than
         silently truncating if the integrand still needs more room than
-        the table's edge allows.
+        that range allows.
 
     Returns
     -------
@@ -499,6 +500,17 @@ def Ppq_inspect_NR(Ep, Eq,
         raise ValueError("Fano factor F(Erecoil) = F0 is zero for all Erecoil")
 
     erecoil_bounds = getattr(PErecoil, "erecoil_range", None)
+    if erecoil_bounds is None and hasattr(PErecoil, "valid_min"):
+        # A PErecoilFit has no erecoil_range (adr/0012: it's smooth and
+        # defined for every Erecoil >= 0, nothing for a search window to
+        # run off the edge of) -- but valid_min/valid_max (adr/0016) mark
+        # where it's actually *trustworthy*, and PErecoilFit.__call__
+        # already raises OutOfBoxError outside that range. Without this,
+        # the scan below would call PErecoil at Erecoil near 0 for any fit
+        # with valid_min > 0 and crash uncatchably (adr/0017) instead of
+        # failing with the clear "peak outside the trusted range" message
+        # below -- same treatment erecoil_range already gets.
+        erecoil_bounds = (PErecoil.valid_min, PErecoil.valid_max)
 
     # find Erecoil_max
     f = lambda erecoil,ep,eq: -1*N_exponent(erecoil,ep,eq,k=k,Z=Z,F0=F0,eps=eps,V=V,p0=p0,p10=p10,q0=q0,q10=q10,is_ER=False)
@@ -613,10 +625,11 @@ def integrate_inspect(g, Ep, Eq, Erecoil_peak, erecoil_step, erecoil_bounds=None
     function's own name doesn't carry an N/G suffix the way Ppq_inspect_NR/
     Ppq_inspect_ER do.
 
-    erecoil_bounds, if given, is g's PErecoil table's own erecoil_range: the
+    erecoil_bounds, if given, is g's PErecoil's own trusted range -- a
+    table's erecoil_range or a PErecoilFit's (valid_min, valid_max): the
     scan/integration window is clipped to it and never grows past its upper
-    edge, since a tabulated PErecoil raises OutOfBoxError rather than
-    extrapolate -- g must never be called outside this range. None (the
+    edge, since PErecoil raises OutOfBoxError rather than extrapolate past
+    either kind of range -- g must never be called outside this range. None (the
     default) keeps the unrestricted closed-form-PErecoil behavior.
 
     Returns a dict: value, value_err (the integral and its quadrature
@@ -648,7 +661,17 @@ def integrate_inspect(g, Ep, Eq, Erecoil_peak, erecoil_step, erecoil_bounds=None
         erecoil_integrand_arr = np.zeros(np.size(erecoil_arr))
         for idx, erecoil in enumerate(erecoil_arr):
             erecoil_integrand_arr[idx] = g(erecoil, Ep, Eq)
-        nonZero_idx = np.where(erecoil_integrand_arr > 0)[0]
+        # A genuinely decaying tail (e.g. a sum of exponentials) essentially
+        # never hits exact 0.0 in float64 before the hardware underflows
+        # (~1e-308) -- comparing against exact 0 below would keep this loop
+        # growing the window past any physically meaningful point, right up
+        # to erecoil_hi, even when the tail is many orders of magnitude
+        # below anything that could affect the integral. Same 1e-12 relative
+        # precision quad() is asked for below (and in the narrower-than-
+        # erecoil_step fallback above) finds "negligible" where it actually
+        # is instead of waiting on literal underflow.
+        integrand_floor = 1e-12 * erecoil_integrand_arr.max()
+        nonZero_idx = np.where(erecoil_integrand_arr > integrand_floor)[0]
         if len(nonZero_idx) == 0 or nonZero_idx[-1] + 5 < len(erecoil_arr) - 1:
             break
         if erecoil_hi is not None and maxx >= erecoil_hi:
@@ -865,6 +888,9 @@ def Ppq_inspect_ER(Ep, Eq,
         raise ValueError("Fano factor F(Erecoil) = F0 is zero for all Erecoil")
 
     erecoil_bounds = getattr(PErecoil, "erecoil_range", None)
+    if erecoil_bounds is None and hasattr(PErecoil, "valid_min"):
+        # See the matching comment in Ppq_inspect_NR.
+        erecoil_bounds = (PErecoil.valid_min, PErecoil.valid_max)
 
     g = lambda erecoil, ep, eq: pq_given_Erecoil_ER(erecoil, ep, eq, F0=F0, eps=eps, V=V, p0=p0, p10=p10, q0=q0, q10=q10, PErecoil=PErecoil)
 

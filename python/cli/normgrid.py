@@ -1087,46 +1087,56 @@ def _parse_kv_ints(items):
 
 def _perecoil_from_fit_json(path):
     """None -> closed form; else build an erecoil_fit.PErecoilFit from the
-    small JSON file at `path` -- {"a": [...], "b": [...], "C": ...,
-    "erecoil_max": ..., "detector": "", "calibration_source": "",
-    "source": "", "valid_min": ..., "valid_max": ...}
-    (detector/calibration_source/source/valid_min/valid_max optional;
-    "x_on"/"w_on" also optional -- built into a `erecoil_fit.TurnOn` term,
-    which is what makes the resulting fit's own `family` read as
-    turnon_times_sum_of_exponentials_plus_const, see
-    adr/0016-perecoil-valid-region-and-turnon-family.md; "x0_off"/
-    "w0_off" (a turn-off, built into a `TurnOff` term, required together
-    if "C" is non-zero), "e_line"/"w_line" (a single monoenergetic line,
-    built into a `DeltaLine` term, required together), the seven
-    "bump_..." fields (an erf-windowed two-exponential bump, built into
-    a `Bump` term, required together -- adr/0019), and the three
-    "gauss_..." fields (a Gaussian line, built into a `GaussLine` term,
-    required together -- adr/0020) are independent optional additions
-    on top -- see adr/0018) -- and return its own
-    perecoil_identity(), plus `fit_json_path`/`fit_json` (adr/0014): the
-    path exactly as given here, and the JSON file's parsed contents,
-    verbatim (raw a/b/C, erecoil_max, metadata) -- so a table built from
+    JSON file at `path`, in either of two shapes:
+
+    - A registry/identity file (`"kind": "fit"` -- this project's own
+      committed python/erecoil_fits/*.json, or anything in the same shape
+      erecoil_fit.PErecoilFit.perecoil_identity()/load_fit() produce and
+      read): loaded via PErecoilFit.from_identity(spec), which reads the
+      ALREADY-NORMALIZED amplitudes/decay_lengths/floor/... this shape
+      stores, verifies the embedded sha256, and never re-normalizes --
+      re-normalizing an already-normalized fit's coefficients would
+      silently perturb them by a quadrature-tolerance-sized amount and
+      invalidate that sha256.
+    - The older raw-spec shape (no "kind" key) -- {"a": [...], "b": [...],
+      "C": ..., "erecoil_max": ..., "detector": "", "calibration_source":
+      "", "source": "", "valid_min": ..., "valid_max": ...}
+      (detector/calibration_source/source/valid_min/valid_max optional;
+      "x_on"/"w_on" also optional -- built into a `erecoil_fit.TurnOn`
+      term, which is what makes the resulting fit's own `family` read as
+      turnon_times_sum_of_exponentials_plus_const, see
+      adr/0016-perecoil-valid-region-and-turnon-family.md; "x0_off"/
+      "w0_off" (a turn-off, built into a `TurnOff` term, required
+      together if "C" is non-zero), "e_line"/"w_line" (a single
+      monoenergetic line, built into a `DeltaLine` term, required
+      together), the seven "bump_..." fields (an erf-windowed
+      two-exponential bump, built into a `Bump` term, required together
+      -- adr/0019), and the three "gauss_..." fields (a Gaussian line,
+      built into a `GaussLine` term, required together -- adr/0020) are
+      independent optional additions on top -- see adr/0018). `a`/`b`/`C`
+      here are the RAW (pre-normalization) fit coefficients and the
+      Erecoil range they were fit over -- exactly
+      erecoil_fit.fit_sum_of_exponentials' own return value's shape, not
+      the already-normalized shape above -- built via PErecoilFit's own
+      constructor, which normalizes against the given erecoil_max.
+
+    Either way, returns the resulting fit's own perecoil_identity(), plus
+    `fit_json_path`/`fit_json` (adr/0014): the path exactly as given here,
+    and the JSON file's parsed contents, verbatim -- so a table built from
     this spec records enough to reproduce the build later
-    (NormInterpolator.rebuild_command), not just the fit's identity.
-    Added here, not in PErecoilFit.perecoil_identity() itself: a
-    PErecoilFit built directly (not from a JSON file, e.g.
-    CF252_BIEXPONENTIAL_NR/ER) has no path to record, and this is the
-    only place that has one. A fit has no dedicated file format of its
-    own (unlike the table this used to be: a fit is a handful of
-    numbers, not worth one -- adr/0012-perecoil-handles-register-a-fit-
-    not-a-table.md); this is deliberately the plainest thing that can
-    hold them. `a`/`b`/`C` here are the RAW (pre-normalization) fit
-    coefficients and the Erecoil range they were fit over -- exactly
-    erecoil_fit.fit_sum_of_exponentials' own return value's shape, not
-    the already-normalized output of perecoil_identity() (constructing a
-    PErecoilFit always re-normalizes; doing that to already-normalized
-    coefficients would be wrong)."""
+    (NormInterpolator.rebuild_command), not just the fit's identity. Added
+    here, not in PErecoilFit.perecoil_identity() itself: a PErecoilFit
+    built directly (not from a JSON file, e.g. CF252_BIEXPONENTIAL_NR/ER)
+    has no path to record, and this is the only place that has one."""
     if path is None:
         return {"kind": "closed_form"}
     sys.path.insert(0, _PYTHON_DIR)
     from erecoil_fit import PErecoilFit, TurnOn, TurnOff, DeltaLine, Bump, GaussLine
     with open(path) as f:
         spec = json.load(f)
+    if spec.get("kind") == "fit":
+        fit = PErecoilFit.from_identity(spec)
+        return {**fit.perecoil_identity(), "fit_json_path": str(path), "fit_json": spec}
     kwargs = {k: spec[k] for k in ("detector", "calibration_source", "source", "band",
                                   "valid_min", "valid_max") if k in spec}
     terms = []

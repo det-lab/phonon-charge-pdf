@@ -337,6 +337,23 @@ with tempfile.TemporaryDirectory() as d:
               pe_fit["fit_json_path"] == fit_json_path and pe_fit["fit_json"] == fit_json_contents
               and pe_fit["kind"] == "fit")
 
+        # ---- _perecoil_from_fit_json also accepts a registry/identity-shaped
+        # file ("kind": "fit", e.g. this project's own committed
+        # python/erecoil_fits/*.json) -- loaded via PErecoilFit.from_identity,
+        # not the raw constructor, so the sha256 it carries is preserved
+        # exactly rather than silently perturbed by re-normalization. ----
+        registry_path = os.path.join(REPO_ROOT, "python", "erecoil_fits", "445_ER_Cf.json")
+        with open(registry_path) as f:
+            registry_contents = json.load(f)
+        pe_registry = ng._perecoil_from_fit_json(registry_path)
+        check("_perecoil_from_fit_json loads a registry-format file without a KeyError",
+              pe_registry["kind"] == "fit" and pe_registry["detector"] == "445")
+        check("_perecoil_from_fit_json preserves a registry file's own sha256 exactly",
+              pe_registry["sha256"] == registry_contents["sha256"])
+        check("_perecoil_from_fit_json preserves a registry file's own valid_min/valid_max",
+              pe_registry["valid_min"] == registry_contents["valid_min"]
+              and pe_registry["valid_max"] == registry_contents["valid_max"])
+
         spec_j = ng.make_grid_spec("NR", dict(k=2, F0=2, V=2, p0=2, dp=2, q0=2, dq=2), perecoil=pe_fit)
         sp_j, out_j = os.path.join(d, "spec_j.json"), os.path.join(d, "r_j.txt")
         ng.save_spec(spec_j, sp_j)
