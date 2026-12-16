@@ -3,23 +3,23 @@
   "family": "sum_of_exponentials_plus_const",
   "formula": "density(Erecoil) = sum(a[i] * exp(-Erecoil / b[i]) for i in range(len(a))) + C",
   "a": [
-    0.00028041705863639233,
-    0.0026371373612943286
+    0.00028554814432771655,
+    0.0026853918357060995
   ],
   "b": [
     249.2041712454573,
     10.455731407877959
   ],
-  "C": 1.8876221507690393e-15,
-  "sha256": "96023ed3768ea27a0b7a395ae495593f3240d8ea8f03efdd24f56a86872b361d",
+  "C": 1.9221619574966916e-15,
+  "sha256": "e39d2af0cc8306e33c63cecc5e9abd42fa8ac39a2c3c8bf9bce2e20aaf2e35fc",
   "detector": "425",
   "calibration_source": "Ba-133",
-  "source": "ba_er_bump_gauss_refit.py (adr/0020 real 14-detector refit)",
+  "source": "ba_er_bump_gauss_refit.py (adr/0020 real 14-detector refit; adr/0027's sixth refinement: normalizes over [valid_min, erecoil_max], not [0, erecoil_max])",
   "valid_min": 4.059687693333334,
   "valid_max": 450.0,
   "x0_off": 900.0,
   "w0_off": 45.0,
-  "bump_amplitude": 0.0004533783006383188,
+  "bump_amplitude": 0.00046167423998835186,
   "bump_onset": 130.61759127921414,
   "bump_offset": 323.5299901891729,
   "bump_edge_width": 52.054505654552386,

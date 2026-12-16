@@ -3,18 +3,18 @@
   "family": "sum_of_exponentials_plus_const",
   "formula": "density(Erecoil) = sum(a[i] * exp(-Erecoil / b[i]) for i in range(len(a))) + C",
   "a": [
-    0.007793448564437337,
-    0.06110603913648628
+    0.015300781632388731,
+    0.11996873444626092
   ],
   "b": [
     32.69055302088353,
     12.167593640563041
   ],
-  "C": 1.1334033241619535e-05,
-  "sha256": "d39c4be1db2333216eb0c477cc78cbfa19fd10af5776b7f39bd80bf6de1d5702",
+  "C": 2.225196794594818e-05,
+  "sha256": "8d5b10ae9f9a3646846c2b561f943072b780d95105010fc3c1713e9a8f9ae24a",
   "detector": "405",
   "calibration_source": "Cf-252",
-  "source": "cf_nr_turnon_refit.py (adr/0016 real 14-detector refit; adr/0027's valid_min-exclusion refinement)",
+  "source": "cf_nr_turnon_refit.py (adr/0016 real 14-detector refit; adr/0027's valid_min-exclusion refinement, normalizing over [valid_min, erecoil_max] per its sixth refinement)",
   "valid_min": 10.20826817,
   "valid_max": 200.31279526999992,
   "x0_off": 400.62559053999985,

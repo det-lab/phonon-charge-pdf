@@ -259,6 +259,47 @@ to `>= valid_min` before fitting (same convention `ba_er_bump_gauss_refit.py` al
 uses). All 14 detectors converge well: chi2/dof 0.83-1.25, ksp 0.25-0.98, `valid_min`
 9.2-18.6 keV.
 
+## A seventh refinement: valid_min-excluding fits were normalizing over the wrong domain
+
+After the sixth refinement shipped, a visual check caught it immediately: NR's refit
+curves sat noticeably below the real data even within the trusted region. Root cause,
+confirmed and quantified directly: `PErecoilFit.__init__` normalizes its amplitudes to
+integrate to 1 over `[0, erecoil_max]`, regardless of `valid_min`. For a fit whose own
+shape is a bare `sum_of_exponentials_plus_const` (no `TurnOn` suppressing density near
+zero), extrapolating that shape back to `Erecoil=0` assigns a large chunk of its own total
+mass to the very region `valid_min` exists to exclude -- measured at 50-67% of NR's own
+normalized mass for the three detectors checked. Normalizing over the full `[0,
+erecoil_max]` domain then starves the trusted region of amplitude to compensate for mass
+nothing ever measured or claimed was there. ER's and Ba's own `valid_min`-exclusion fits
+have the same issue in principle, just negligibly (2-5%, since their decay lengths are
+long relative to their much smaller `valid_min`) -- not visible by eye, but not actually
+correct either.
+
+Fixed at the source, not the symptom: `PErecoilFit.__init__` now normalizes over
+`[valid_min, erecoil_max]`, matching what `valid_min` is already documented to mean
+("asserts nothing below here" -- and `__call__` already refuses to evaluate there). A
+global change, not NR-specific, since the inconsistency was real everywhere a `valid_min`
+exclusion is used, even where it didn't visibly matter yet.
+
+This also exposed a second, independent, **pre-existing** bug, unrelated to this session's
+own work: two of Ba's ER fits (402, 405; later also found to a smaller degree in 413) had
+a second exponential term with a near-zero decay length (0.14-0.19 keV) -- a term whose
+own contribution is concentrated almost entirely below `valid_min`. Under the old
+normalization convention this term silently absorbed nearly all the normalized mass,
+leaving the *actually trusted* region's density at an absurdly tiny, already-broken scale
+(~1e-26 for 402) well before this session touched anything. Re-fit 402 and 405 with
+`n_terms=1` (joining Ba's existing `ONE_EXP_DETECTORS` group): 402 now chi2/dof=0.99,
+ksp=0.99; 405 chi2/dof=1.14, ksp=0.10 -- both clean, no more degenerate term. (413's
+milder version of the same pattern, found afterward, was left as-is for this round --
+numerically safe, just not ideal.)
+
+Also fixed at the source: `fit_sum_of_exponentials_plus_bump` and
+`fit_turnon_times_sum_of_exponentials` now accept `valid_min` directly and pass it straight
+into their own `PErecoilFit(...)` construction, instead of the old pattern (construct with
+the default `valid_min=0.0`, then mutate `.valid_min` on the returned object afterward) --
+that mutation never actually renormalized anything, so every fresh refit was silently
+reintroducing this exact bug regardless of what valid_min was eventually recorded.
+
 ## Consequences
 
 - All 28 `erecoil_fits/*_Cf.json` files change identity/hash again (new `sha256`, new
@@ -277,6 +318,14 @@ uses). All 14 detectors converge well: chi2/dof 0.83-1.25, ksp 0.25-0.98, `valid
   `adr/0025`'s independent structural-unusualness flag for 413/426 still applies
   unchanged (that flag concerns non-monotonic resolution-window safety near `valid_min`,
   not fit quality).
+- All 14 of Ba's own `erecoil_fits/*_ER_Ba.json` also change (normalization domain fix,
+  same as ER/NR Cf), with 402/405 additionally moving to `n_terms=1`. No dedicated
+  visualization notebook exists for Ba's own refit (unlike `cf_refit_fits_vs_data_all14
+  .ipynb`'s ER/NR Cf coverage) -- checked directly via chi2/dof and ksp instead: 402
+  0.99/0.99, 405 1.14/0.10, all 14 otherwise unchanged in shape (chi2/dof 0.88-1.65,
+  ksp 0.00-1.00 -- 424/425/426/432 sit below the conventional 0.05 threshold,
+  pre-existing from `adr/0020`, not introduced by this change; confirmed directly
+  against this session's own starting coefficients).
 - `fit_turn_on`/`turn_on_window`/`turn_on_width_floor` (added to
   `fit_sum_of_exponentials_plus_bump` for ER's own investigation) and the new
   `fit_turn_on=False` option on `fit_turnon_times_sum_of_exponentials` all remain in

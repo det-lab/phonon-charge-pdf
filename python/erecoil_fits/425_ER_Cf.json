@@ -3,21 +3,21 @@
   "family": "sum_of_exponentials_plus_const",
   "formula": "density(Erecoil) = sum(a[i] * exp(-Erecoil / b[i]) for i in range(len(a))) + C",
   "a": [
-    0.00224500910298245
+    0.0023102641503411165
   ],
   "b": [
     13.248018373285719
   ],
-  "C": 0.0018488170849550354,
-  "sha256": "7ce64677ca30c35133a2ecfc233e16b8d0875f763d7ccbf0a6a16e2a1565c74a",
+  "C": 0.0019025561305009884,
+  "sha256": "1ac2d537747dbced87288b238cc05d9ac27927bdbc0f398545ee7daa2aa2dcaa",
   "detector": "425",
   "calibration_source": "Cf-252",
-  "source": "cf_er_bump_refit.py (adr/0019 real 14-detector refit)",
+  "source": "cf_er_bump_refit.py (adr/0019 real 14-detector refit; adr/0027's sixth refinement: normalizes over [valid_min, erecoil_max], not [0, erecoil_max])",
   "valid_min": 7.080042766666667,
   "valid_max": 300.0,
   "x0_off": 600.0,
   "w0_off": 30.0,
-  "bump_amplitude": 0.00024385767669089756,
+  "bump_amplitude": 0.00025094581910426193,
   "bump_onset": 136.6871322734972,
   "bump_offset": 297.35967510383415,
   "bump_edge_width": 44.371066429803015,

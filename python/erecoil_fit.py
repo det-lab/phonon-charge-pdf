@@ -416,14 +416,16 @@ class PErecoilFit:
     matches PErecoilTable/PErecoil_NR/ER's own for consistency, not
     because anything would otherwise go wrong there.
 
-    Normalized to integrate to 1 over [0, erecoil_max] -- required
-    explicitly at construction, since a nonzero constant floor makes
-    the density's integral over the full [0, infinity) diverge; there is
-    no domain-free normalization for this family the way there is for
-    the closed form's own two bare (already-normalized) exponentials.
-    erecoil_max does not bound where this may be *evaluated* in principle
-    (the underlying family stays smooth well past it) -- only what range
-    the stored amplitudes/floor were scaled against.
+    Normalized to integrate to 1 over [valid_min, erecoil_max] (adr/0027's
+    sixth refinement; was [0, erecoil_max] before, with valid_min folded
+    in as a lower bound here too) -- required explicitly at construction,
+    since a nonzero constant floor makes the density's integral over the
+    full [valid_min, infinity) diverge; there is no domain-free
+    normalization for this family the way there is for the closed form's
+    own two bare (already-normalized) exponentials. erecoil_max does not
+    bound where this may be *evaluated* in principle (the underlying
+    family stays smooth well past it) -- only what range the stored
+    amplitudes/floor were scaled against, together with valid_min.
 
     valid_min/valid_max (default 0.0/erecoil_max) mark the range this fit
     is actually trustworthy over -- not a statement about smoothness, but
@@ -435,8 +437,19 @@ class PErecoilFit:
     this fit is registered (fortran_params below, or directly via
     PErecoil_fit_register) -- a direct Fortran caller gets the identical
     guard (a quiet NaN in place of a raised exception, Fortran having no
-    exceptions, but the same "don't trust this" signal). The defaults
-    preserve this family's historical behavior (smooth and trustworthy by
+    exceptions, but the same "don't trust this" signal). Normalizing from
+    valid_min rather than 0 matters whenever a caller excludes a
+    substantial, untrustworthy near-zero region without a term that
+    itself suppresses density there (adr/0027's NR fix: the bare
+    sum_of_exponentials_plus_const family, extrapolated back to 0, can
+    assign most of its own mass to the very region valid_min exists to
+    exclude -- normalizing from 0 would then starve the trusted region of
+    amplitude to compensate for mass nothing ever measured or claimed was
+    there). It is a no-op when valid_min is 0 or small relative to the
+    fit's own decay lengths (every pre-adr/0027-sixth-refinement fit, and
+    still true of ER's/Ba's own valid_min-exclusion fits, which shift by
+    only a couple percent under this convention). The defaults preserve
+    this family's historical behavior (smooth and trustworthy by
     construction from 0 to erecoil_max); a narrower valid region is for a
     caller who has separately established that only part of that range
     is actually good -- e.g. a fit trained on a truncated subset of its
@@ -544,11 +557,12 @@ class PErecoilFit:
         x0_off = turn_off.cutoff if turn_off is not None else None
         w0_off = turn_off.width if turn_off is not None else None
         extra_terms = [t for t in (bump, gauss_line) if t is not None]
-        raw_norm = _raw_integral(0.0, erecoil_max, amplitudes, decay_lengths, floor,
+        raw_norm = _raw_integral(valid_min, erecoil_max, amplitudes, decay_lengths, floor,
                                  x_on, w_on, x0_off, w0_off, extra_terms)
         raw_norm += delta_line.weight if delta_line is not None else 0.0
         if not raw_norm > 0:
-            raise ValueError(f"fit integrates to {raw_norm!r} over [0, {erecoil_max}]; cannot normalize")
+            raise ValueError(
+                f"fit integrates to {raw_norm!r} over [{valid_min}, {erecoil_max}]; cannot normalize")
 
         self.amplitudes = amplitudes / raw_norm
         self.decay_lengths = decay_lengths
@@ -1100,8 +1114,8 @@ def _popt_distance(p1, p2):
 
 
 def fit_turnon_times_sum_of_exponentials(erecoil, counts, raw_n_per_bin, erecoil_events, *,
-                                         n_terms=2, fit_turn_on=True, detector="", band="",
-                                         calibration_source="", source="", n_restarts=150,
+                                         n_terms=2, fit_turn_on=True, valid_min=0.0, detector="",
+                                         band="", calibration_source="", source="", n_restarts=150,
                                          n_seeds=10, n_candidates=5, rng=None):
     """Weighted least-squares fit of a turn-on times sum-of-exponentials.
 
@@ -1137,10 +1151,19 @@ def fit_turnon_times_sum_of_exponentials(erecoil, counts, raw_n_per_bin, erecoil
         known to be dominated by non-physical noise (confirmed via
         direct investigation, not a hardware trigger-efficiency ramp at
         all) rather than a describable turn-on shape; pair with a
-        `valid_min` set independently (e.g. by locating where the real
+        `valid_min` passed in directly (e.g. by locating where the real
         data begins, the same way Ba's own near-threshold handling
         does) rather than asking this family to curve-fit a shape that
         isn't really there.
+    valid_min : float, optional
+        Lower bound of the range this fit is trustworthy over, passed
+        straight through to the returned `PErecoilFit` -- which also
+        normalizes over `[valid_min, erecoil_max]` (adr/0027's sixth
+        refinement), so this must be the real exclusion boundary at
+        construction time, not patched in afterward by mutating
+        `.valid_min` on the returned object (that would leave the
+        normalization computed against the wrong, wider domain). Default
+        0.0 (this family's own historical behavior: trustworthy from 0).
     detector : str, optional
         Which physical detector this fit describes, passed through to
         the returned `PErecoilFit`.
@@ -1286,7 +1309,7 @@ def fit_turnon_times_sum_of_exponentials(erecoil, counts, raw_n_per_bin, erecoil
     terms = [TurnOff(x0_off, w0_off)]
     if fit_turn_on:
         terms.insert(0, TurnOn(float(x_on), float(w_on)))
-    return PErecoilFit(a, b, C, erecoil_max=float(erecoil.max()), valid_min=0.0,
+    return PErecoilFit(a, b, C, erecoil_max=float(erecoil.max()), valid_min=valid_min,
                        terms=terms, detector=detector, band=band,
                        calibration_source=calibration_source, source=source,
                        chi2_dof=best_chi2 / dof if dof > 0 else float("nan"))
@@ -1422,7 +1445,8 @@ def fit_turnoff_const_plus_delta(erecoil, counts, raw_n_per_bin, erecoil_bin_wid
 def fit_sum_of_exponentials_plus_bump(erecoil, counts, raw_n_per_bin, erecoil_events, *,
                                       n_terms=2, fit_gauss_line=False, gauss_mu_bounds=(330.0, 400.0),
                                       gauss_sigma_floor=3.0, fit_turn_on=False, turn_on_window=30.0,
-                                      turn_on_width_floor=0.1, erecoil_max=None, detector="", band="",
+                                      turn_on_width_floor=0.1, erecoil_max=None, valid_min=0.0,
+                                      detector="", band="",
                                       calibration_source="", source="", n_restarts=150, n_seeds=10,
                                       n_candidates=5, rng=None):
     """Weighted least-squares fit of a sum of exponentials plus a
@@ -1695,7 +1719,7 @@ def fit_sum_of_exponentials_plus_bump(erecoil, counts, raw_n_per_bin, erecoil_ev
     def ksp_of(popt):
         a, b, C, bump_amp, bump_onset, bump_offset, edge_width, decay_1, decay_2, mix, \
             x_on, w_on, gauss_amp, gauss_mu, gauss_sigma = unpack(popt)
-        candidate_fit = PErecoilFit(a, b, C, erecoil_max=erecoil_max_final, valid_min=0.0,
+        candidate_fit = PErecoilFit(a, b, C, erecoil_max=erecoil_max_final, valid_min=valid_min,
                                     terms=terms_of(bump_amp, bump_onset, bump_offset, edge_width,
                                                   decay_1, decay_2, mix, x_on, w_on, gauss_amp,
                                                   gauss_mu, gauss_sigma))
@@ -1711,7 +1735,7 @@ def fit_sum_of_exponentials_plus_bump(erecoil, counts, raw_n_per_bin, erecoil_ev
     a, b, C, bump_amp, bump_onset, bump_offset, edge_width, decay_1, decay_2, mix, \
         x_on, w_on, gauss_amp, gauss_mu, gauss_sigma = unpack(best_popt)
     dof = len(erecoil) - len(best_popt)
-    return PErecoilFit(a, b, C, erecoil_max=erecoil_max_final, valid_min=0.0,
+    return PErecoilFit(a, b, C, erecoil_max=erecoil_max_final, valid_min=valid_min,
                        terms=terms_of(bump_amp, bump_onset, bump_offset, edge_width,
                                      decay_1, decay_2, mix, x_on, w_on, gauss_amp, gauss_mu,
                                      gauss_sigma),
