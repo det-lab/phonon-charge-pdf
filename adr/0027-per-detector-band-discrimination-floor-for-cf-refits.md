@@ -70,29 +70,65 @@ selection itself was degenerate). Fixed by filtering `unpack_bump(popt)[1] <= 0`
 same restart loop as the other degenerate-candidate checks, before a bad candidate can ever
 reach `distinct`/`ksp_of`.
 
+## A further refinement: an Erecoil upper cap and a simplified ER model
+
+Visual review of the per-detector cut's own refit (`cf_refit_fits_vs_data_all14.ipynb`)
+found the ER fits systematically undershooting the real low-energy "bump" feature for most
+detectors once zoomed past the full-range plot's own compressed log scale (e.g. 434's fit
+sat at roughly half the real peak height in the 100-200 keV range) -- not visible on the
+original, full-range (0-2700ish keV) plot. This paper's own physics interest is low-energy
+NR/ER discrimination; ER's multi-hundred-to-thousand-keV tail was never claimed trustworthy
+either.
+
+Added `ERECOIL_MAX=300.0` (`extract_erecoil_tables.py`, next to `BAND_DISCRIM_EP_MIN`),
+applied as an upper truncation on both refits' own input events before binning/fitting.
+Confirmed directly, not assumed: truncating to `Erecoil <= 300` and re-fitting fixes the
+undershoot almost perfectly for every detector reviewed -- the truncated fit visually
+overlays the real data closely across the whole range, unlike the old full-range fit.
+
+Also tested, under that cap, whether ER's 2nd exponential term (`fit_sum_of_exponentials_
+plus_bump`'s `n_terms=2`) is still needed: it produces an *identical* fit curve to
+`n_terms=1` (chi2/dof within 0.03, ksp matching to 4 decimal places, for every detector
+tested) -- the 2nd term existed only to describe the now-out-of-scope long tail, so
+`cf_er_bump_refit.py` now fits with `n_terms=1` and passes `erecoil_max=ERECOIL_MAX`
+explicitly (the same inert, far-past-the-edge turn-off placement the function's own
+docstring already establishes for Ba-133: 300 keV is an analysis-scope choice here, not a
+real physical cutoff, so the turn-off should not sit as a sharp "real" feature right at the
+boundary). NR was checked the same way and needs no such change: its own data was already
+~99.9-100% below 300 keV per detector naturally (the cap mainly tightens 413/422's own
+`valid_max`, previously dragged out past 900-1100 keV by 1-2 sparse tail events), and
+dropping NR to `n_terms=1` was tested and found measurably worse (one detector's ksp
+collapsed from 0.83 to 0.0000) -- `cf_nr_turnon_refit.py` keeps `n_terms=2`, truncating only
+its own input events (this function has no `erecoil_max` override; the data's own natural
+edge after truncation is a real edge here, not an inert placement, since NR's data was
+already almost entirely contained in range).
+
+Both refits re-run again for all 14 detectors under this cap; `port_refit_results.py`
+re-run unchanged; `cf_refit_fits_vs_data_all14.ipynb` updated and re-executed to show the
+new, range-capped fits.
+
 ## Consequences
 
-- All 28 `erecoil_fits/*_Cf.json` files change identity/hash (new `sha256`, new
-  coefficients) -- any already-built normalization table, `box_ranges_ER.json`/
-  `box_ranges_NR.json`, or `boxsearch` result computed against the old coefficients is now
-  stale. Re-running `boxsearch`/the floor-search against these new fits is an explicit
-  **separate follow-up**, not part of this change (includes the `413_ER_Cf` pilot table
-  built this session at `ep_min=5.5, eq_min=3.5`, now superseded).
-- Most detectors' refit quality stayed comparable to `adr/0019`'s own baseline (ER chi2/dof
-  1.00-1.97, KSp mostly 0.15-0.99 across the 14; NR chi2/dof 0.84-1.19, KSp 0.32-0.97).
-  **413 and 426's ER refits are the exception**: ksp dropped to 0.0055/0.0335
-  respectively (413 was 0.419 before this change; 426 was already low, 0.012, so not a new
-  regression there). Investigated directly rather than accepted at face value: plotting the
-  empirical-vs-model CDF for both shows them essentially overlapping everywhere (max
-  deviation ~1% of the CDF, for both); at n=25-35k events, the KS test's critical value at
-  p=0.05 is itself only ~0.7-0.9%, so a real-but-tiny shape mismatch is enough to fail
-  formally without being a practically meaningful degradation. Separately, both detectors
-  also each have a single real event sitting several sigma off the ER band's own trend (413:
-  4.7 sigma in a slice of 145; 426: 3.0 sigma in a slice of 877) -- both comfortably inside
-  the already-established `CLEAN_NSIG=6.0` per-slice tolerance (`band_mode_outliers`), so
-  not cut: a bespoke tighter threshold for just these two points would be fitting the
-  investigation's own two known cases, not a principled general rule. These two detectors
-  were already independently flagged as structurally unusual in `adr/0025` (non-monotonic
-  resolution-window safety near their own `valid_min`) -- consistent with a real, if not yet
-  fully understood, detector-specific peculiarity, not a new concern introduced by this
-  change.
+- All 28 `erecoil_fits/*_Cf.json` files change identity/hash again (new `sha256`, new
+  coefficients, ER's `a`/`b` now single-element) -- any already-built normalization table,
+  `box_ranges_ER.json`/`box_ranges_NR.json`, or `boxsearch` result computed against either
+  the old or the per-detector-cut-only coefficients is now stale. Re-running
+  `boxsearch`/the floor-search against these new fits remains an explicit **separate
+  follow-up**, not part of this change (includes the `413_ER_Cf` pilot table built earlier
+  this session at `ep_min=5.5, eq_min=3.5`, already superseded once by the per-detector cut
+  and now superseded again).
+- Under the 300 keV cap, most detectors' ER refit quality improved markedly (ER chi2/dof
+  0.91-2.12, ksp mostly 0.28-0.999 across the 14; NR chi2/dof 0.84-1.19, ksp 0.45-0.997,
+  essentially unchanged from before the cap as expected). **426 improved substantially**
+  (ksp 0.034 -> 0.329, no longer an outlier). **413 improved but remains the one detector
+  below the conventional ksp=0.05 threshold** (0.0055 -> 0.020): visually, its fit tracks the
+  real data closely across the full [0,300] range (reviewed directly in the updated
+  notebook, not assumed from the number alone), consistent with this session's established
+  finding that at n=20k+ events the KS test is sensitive to a real-but-tiny
+  (~1%-of-CDF-scale), large-n-driven residual rather than a meaningful shape failure.
+  413/426's single several-sigma outlier event (see below) and `adr/0025`'s independent
+  structural-unusualness flag both still apply unchanged.
+- The pre-cap single-outlier-event question (413: one event at 4.7 sigma in a slice of 145;
+  426: one event at 3.0 sigma in a slice of 877, both inside `CLEAN_NSIG=6.0`) was
+  investigated and, per an explicit decision, left uncut -- unaffected by this cap, since
+  both events are well under 300 keV.
