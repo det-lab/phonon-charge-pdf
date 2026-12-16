@@ -3,24 +3,24 @@
   "family": "turnon_times_sum_of_exponentials_plus_const",
   "formula": "density(Erecoil) = (0.5*(1 + erf((Erecoil - x_on) / w_on))) * (sum(a[i] * exp(-Erecoil / b[i]) for i in range(len(a))) + C)",
   "a": [
-    0.08493051380673006,
-    0.020376656916417168
+    0.11029802928694343,
+    0.013144692004246361
   ],
   "b": [
-    9.796426092539694,
-    26.183232643512778
+    13.283611678865745,
+    34.38651512079165
   ],
-  "C": 2.9608424210424504e-05,
-  "sha256": "1e546a70854ddda05565d53ef4a489cb666ae0bccb74c82a5e4e1e5286459916",
+  "C": 1.3541075847413045e-05,
+  "sha256": "baa6e3c3edf32fede831cd10efbb1e824984503451e2fb7af2ce69124bbad16c",
   "detector": "402",
   "calibration_source": "Cf-252",
   "source": "cf_nr_turnon_refit.py (adr/0016 real 14-detector refit)",
   "valid_min": 0.0,
-  "valid_max": 207.6520214700004,
-  "x_on": 4.376719860959368,
-  "w_on": 2.688753170499415,
-  "x0_off": 415.3040429400008,
-  "w0_off": 20.76520214700004,
+  "valid_max": 213.74610402000008,
+  "x_on": 10.645244221561043,
+  "w_on": 2.9996059517099014,
+  "x0_off": 427.49220804000015,
+  "w0_off": 21.37461040200001,
   "band": "NR",
-  "chi2_dof": 0.9109532332614945
+  "chi2_dof": 0.8992812398787293
 }

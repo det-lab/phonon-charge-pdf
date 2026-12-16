@@ -1560,6 +1560,15 @@ def fit_sum_of_exponentials_plus_bump(erecoil, counts, raw_n_per_bin, erecoil_ev
                 continue
             if fit_gauss_line and unpack_gauss(popt)[2] < gauss_sigma_floor:
                 continue
+            if np.any(unpack_bump(popt)[1] <= 0):
+                # log_b underflowing to a decay length of exactly 0.0 (float64
+                # underflow, not a real optimum) still passes the pred_dense
+                # check below when its amplitude is comparably tiny -- but
+                # PErecoilFit's own constructor rejects it outright, and
+                # ksp_of (below) constructs one for every distinct candidate,
+                # not just the best. Caught here, at the same place as every
+                # other degenerate-candidate check, rather than there.
+                continue
             pred_dense = model_hybrid(xs_dense, *popt)
             if np.any(~np.isfinite(pred_dense)) or np.any(pred_dense <= 0):
                 continue
