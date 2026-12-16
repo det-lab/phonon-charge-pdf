@@ -165,23 +165,78 @@ low-E undershoot is gone everywhere (ratio 0.95-1.02). `cf_er_bump_refit.py` now
 `fit_turn_on=True`; both refits re-run again for all 14 detectors; `port_refit_results.py`
 re-run unchanged; `cf_refit_fits_vs_data_all14.ipynb` updated and re-executed again.
 
+## A fifth refinement: the turn-on was (mostly) an artifact of `BAND_DISCRIM` itself
+
+Unsatisfied with "plausible, not confirmed" for the turn-on's physical origin above, two
+further checks were run directly rather than left as an open question:
+
+1. **Simulated from a known, turn-on-free truth.** Using `python/event_generator.py`
+   (an independent forward simulator: true `Erecoil` -> Fano-fluctuated `N` -> resolution-
+   smeared `Ep`/`Eq`, never touching `Ppq_NR`/`Ppq_ER` or this fitting code at all) with
+   detector 434's own fitted exponential+bump shape, `TurnOn` term removed, as the "true"
+   density: the reconstructed `Erecoil = Ep - Eq` (same zeroth-order estimator the real
+   analysis uses) matched the truth almost exactly down to the second keV bin (ratio
+   0.97-1.02, reference-matched at 30-50 keV) -- no turn-on-like deficit appeared.
+   Repeating this with the library's own `CF252_BIEXPONENTIAL_ER` (which actually is
+   peaked at `Erecoil=0`) produced a *pileup* at the boundary instead of a deficit. Neither
+   result resembles the observed data: resolution smearing-then-truncation can reshape a
+   sharp feature locally, but it does not manufacture extra suppression in a region where
+   the true density is otherwise smooth and non-small -- so the earlier "plausible"
+   resolution-smearing explanation is **ruled out**, not just unconfirmed.
+2. **Checked `BAND_DISCRIM` itself.** `BAND_DISCRIM_EP_MIN/EQ_MIN` is applied in
+   `load_cf_er` as a raw `(pt, qi)` rectangular cut *before* computing `Erecoil` --
+   removing it entirely (keeping only the original `EP_MIN` floor) and re-measuring the
+   same first-3-keV-vs-plateau ratio: it dropped from ~0.00-0.19 (severe deficit, every
+   detector) to ~0.40-2.86 (mostly flat or in *excess*) with no other change. The fitted
+   `x_on` also correlates with `BAND_DISCRIM`'s own implied `Erecoil` value
+   (`ep_min - eq_min`) at r=0.76 across all 14 detectors. Mechanism: `BAND_DISCRIM_EP_MIN/
+   EQ_MIN` sits on the NR/ER *boundary* line (`qi = HSLOPE*pt = 0.35*pt`, see
+   `extract_erecoil_tables.py`'s own derivation comment), not on ER's own characteristic
+   line (`Y=1`, `qi=pt/2`) -- but since `Erecoil` is roughly proportional to radius along
+   ER's own line, a rectangular cut anchored near the origin mechanically truncates
+   exactly the smallest-`Erecoil` ER events, regardless of whether classification would
+   actually have been reliable for them. This also resolves an inconsistency noticed while
+   reading `extract_erecoil_tables.py`'s own docstring: it explicitly states Cf's ER data
+   "shows no equivalent rise... keeps the simpler flat-hold" -- written before
+   `BAND_DISCRIM` existed. The deficit only appeared once that cut was added.
+
+**Fix:** keep `BAND_DISCRIM`'s own radius `r* = sqrt(ep_min^2 + eq_min^2)` (it still
+usefully marks where classification confidence was measured to hold), but project it onto
+ER's own line instead of applying it as a `(pt, qi)` cut: the point on `qi=pt/2` at radius
+`r*` has `Erecoil = pt/2 = r*/sqrt(5)`. `load_cf_er` no longer removes any raw `(pt, qi)`
+events beyond `EP_MIN`; `band_mask`/`band_mode_outliers` run on the full population as
+before; the resulting `er` is then floored at this new `er_floor(det)` value (replacing
+the old `er >= 0`). Confirmed flat (ratio 0.86-1.12, no residual deficit) in the first
+3 keV above this floor, for all 14 detectors.
+
+Refit with this new floor and `fit_turn_on=False`: all 14 detectors converge to
+chi2/dof 0.88-1.27, ksp 0.80-1.00 (426, the hardest case throughout this ADR, now a
+comfortable 0.80) -- as good as or better than the turn-on version, with a simpler model
+(no `TurnOn` term, two fewer free parameters). `fit_turn_on`/`turn_on_window`/
+`turn_on_width_floor` remain in `fit_sum_of_exponentials_plus_bump` (generically useful,
+already tested against real degenerate-fit failure modes) but ER's own refit no longer
+uses them; NR is untouched by this refinement (its own `TurnOn` term remains justified by
+`adr/0016`'s separate, still-valid near-threshold-trigger reasoning, and its own loading
+code still applies the original `BAND_DISCRIM` `(pt, qi)` cut, unchanged).
+
 ## Consequences
 
 - All 28 `erecoil_fits/*_Cf.json` files change identity/hash again (new `sha256`, new
-  coefficients, ER's `a`/`b` now single-element, ER fits now also carry a `TurnOn` term) --
-  any already-built normalization table, `box_ranges_ER.json`/`box_ranges_NR.json`, or
+  coefficients, ER's `a`/`b` single-element, ER's `valid_min` now derived from
+  `BAND_DISCRIM`'s own radius projected onto ER's line -- no `TurnOn` term) -- any
+  already-built normalization table, `box_ranges_ER.json`/`box_ranges_NR.json`, or
   `boxsearch` result computed against any earlier coefficients is now stale. Re-running
   `boxsearch`/the floor-search against these new fits remains an explicit **separate
   follow-up**, not part of this change (includes the `413_ER_Cf` pilot table built earlier
-  this session at `ep_min=5.5, eq_min=3.5`, already superseded twice and now superseded
-  again).
-- With the turn-on term, ER refit quality improved further and uniformly: chi2/dof
-  0.83-1.21, ksp 0.79-1.000 across all 14 -- no detector below the conventional ksp=0.05
-  threshold anymore (413, this change's own earlier outlier at ksp=0.020, is now at 0.991;
-  426 at 0.853). NR chi2/dof 0.84-1.19, ksp 0.45-0.997, unaffected by this refinement.
-  `adr/0025`'s independent structural-unusualness flag for 413/426 still applies
-  unchanged (that flag concerns non-monotonic resolution-window safety near `valid_min`,
-  not fit quality).
+  this session at `ep_min=5.5, eq_min=3.5`, already superseded multiple times and now
+  superseded again).
+- Final ER refit quality (no turn-on term, `er_floor` from `BAND_DISCRIM`'s own radius):
+  chi2/dof 0.88-1.27, ksp 0.80-1.00 across all 14 -- no detector below the conventional
+  ksp=0.05 threshold (426, this ADR's own recurring hardest case, is now at 0.80). NR
+  chi2/dof 0.84-1.19, ksp 0.45-0.997, unaffected by this refinement -- its own `TurnOn`
+  term and `BAND_DISCRIM` loading are both untouched. `adr/0025`'s independent structural-
+  unusualness flag for 413/426 still applies unchanged (that flag concerns non-monotonic
+  resolution-window safety near `valid_min`, not fit quality).
 - The pre-cap single-outlier-event question (413: one event at 4.7 sigma in a slice of 145;
   426: one event at 3.0 sigma in a slice of 877, both inside `CLEAN_NSIG=6.0`) was
   investigated and, per an explicit decision, left uncut -- unaffected by either this cap
