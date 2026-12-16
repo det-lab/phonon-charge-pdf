@@ -107,28 +107,82 @@ Both refits re-run again for all 14 detectors under this cap; `port_refit_result
 re-run unchanged; `cf_refit_fits_vs_data_all14.ipynb` updated and re-executed to show the
 new, range-capped fits.
 
+## A fourth refinement: a near-threshold turn-on for ER
+
+Even under the 300 keV cap, a smaller, separate systematic remained: the data/model density
+ratio in the first ~15 keV past each ER fit's own `valid_min` was 1.0-1.4 for every
+detector (confirmed directly, not assumed) -- real, fine-binned (1 keV, fixed-width, not
+equal-count) ER data shows a genuine few-keV-wide deficit near Erecoil=0 that the
+bump+exponential+floor family has no term to describe, unlike NR, whose `TurnOn` already
+covers exactly this region (`adr/0016`).
+
+Checked whether this is the same near-threshold trigger-efficiency effect `adr/0016`
+established for NR: **ruled out**. NR's own `x_on`/`w_on` are justified there because
+`Erecoil ~ pt` almost directly for NR (small yield, so `qi` is only a small correction) --
+a turn-on in NR's Erecoil is close to a turn-on in the raw measured phonon energy, i.e.
+actually near hardware threshold. That reasoning does not transfer to ER: `Erecoil = pt -
+qi` there is a near-cancellation of two comparably-sized, individually-large measured
+quantities -- confirmed directly that events in detector 434's low-Erecoil slice have `pt`
+spanning ~6-52 keV, nowhere near threshold, and that only ~4% of that slice sits within
+1 keV of the `BAND_DISCRIM` floor (ruling out a cut-boundary artifact too).
+
+Checked two physical-smearing candidates against the project's own resolution/Fano model
+(`Ppq_py.py`, using `python/detector_params.txt`'s resolution parameters -- a
+simulation/truth parameter set used elsewhere for testing the likelihood code, not a
+confirmed per-detector calibration, so scale only): intrinsic Fano/charge-number
+fluctuation near Erecoil~0 is tiny (<0.1 keV at Erecoil=1-15 keV, far too small to explain
+the effect); plain instrumental `(Ep, Eq)` resolution predicts 0.3-1.4 keV across the
+relevant `pt` range -- same order of magnitude as, though somewhat smaller than, what was
+eventually fit (see below). Best current explanation: resolution-driven smearing of a
+smooth underlying density, truncated at the `Erecoil >= 0` boundary (an erf-shaped artifact
+of the estimator itself, not a detector-efficiency effect) -- plausible given the scale
+match, not confirmed without the real per-detector resolution calibration.
+
+Added an optional `fit_turn_on` to `fit_sum_of_exponentials_plus_bump`
+(`python/erecoil_fit.py`), reusing `_base_density`'s already-orthogonal `x_on`/`w_on`
+support (the same mechanism `fit_turnon_times_sum_of_exponentials` already uses for NR;
+`PErecoilFit.__call__`/`_raw_integral` already handled a simultaneous turn-on, turn-off,
+and bump generically, needing no further architecture change). Two guards were found
+necessary by direct testing, not added speculatively:
+
+- **`turn_on_window=30.0`** (keV past the data's own low edge): `x_on`/`w_on` bounded into
+  this window via a logistic transform (same pattern as `gauss_mu`'s own bounds).
+  Unconstrained, `curve_fit`'s `method="lm"` has no bounds support, and for 3 of 4
+  detectors first tried, the optimizer parked the "turn-on" at `x_on=90-160` keV --
+  aliasing with `Bump`'s own onset (which typically sits 50+ keV out) instead of describing
+  the actual near-threshold deficit.
+- **`turn_on_width_floor=0.1`** (keV): discards a candidate whose `w_on` collapses toward
+  0 outright, in the same restart loop and for the same reason as the existing
+  `gauss_sigma_floor` guard. Found necessary directly: one detector (415) converged
+  unconstrained to `w_on=0.009` keV, matching the binned chi2 about as well as a real
+  few-keV ramp (wide equal-count bins average over either shape similarly) while
+  catastrophically failing the real, unbinned KS check (ksp~1e-23).
+
+With both guards in place, all 14 detectors converge to a consistent, physically-plausible
+`x_on` 2.98-5.98 keV / `w_on` 0.32-5.0 keV -- matching NR's own precedent scale (`adr/0016`:
+`x_on` 3.4-8.8 keV) even though the underlying mechanism is apparently different -- and the
+low-E undershoot is gone everywhere (ratio 0.95-1.02). `cf_er_bump_refit.py` now fits with
+`fit_turn_on=True`; both refits re-run again for all 14 detectors; `port_refit_results.py`
+re-run unchanged; `cf_refit_fits_vs_data_all14.ipynb` updated and re-executed again.
+
 ## Consequences
 
 - All 28 `erecoil_fits/*_Cf.json` files change identity/hash again (new `sha256`, new
-  coefficients, ER's `a`/`b` now single-element) -- any already-built normalization table,
-  `box_ranges_ER.json`/`box_ranges_NR.json`, or `boxsearch` result computed against either
-  the old or the per-detector-cut-only coefficients is now stale. Re-running
+  coefficients, ER's `a`/`b` now single-element, ER fits now also carry a `TurnOn` term) --
+  any already-built normalization table, `box_ranges_ER.json`/`box_ranges_NR.json`, or
+  `boxsearch` result computed against any earlier coefficients is now stale. Re-running
   `boxsearch`/the floor-search against these new fits remains an explicit **separate
   follow-up**, not part of this change (includes the `413_ER_Cf` pilot table built earlier
-  this session at `ep_min=5.5, eq_min=3.5`, already superseded once by the per-detector cut
-  and now superseded again).
-- Under the 300 keV cap, most detectors' ER refit quality improved markedly (ER chi2/dof
-  0.91-2.12, ksp mostly 0.28-0.999 across the 14; NR chi2/dof 0.84-1.19, ksp 0.45-0.997,
-  essentially unchanged from before the cap as expected). **426 improved substantially**
-  (ksp 0.034 -> 0.329, no longer an outlier). **413 improved but remains the one detector
-  below the conventional ksp=0.05 threshold** (0.0055 -> 0.020): visually, its fit tracks the
-  real data closely across the full [0,300] range (reviewed directly in the updated
-  notebook, not assumed from the number alone), consistent with this session's established
-  finding that at n=20k+ events the KS test is sensitive to a real-but-tiny
-  (~1%-of-CDF-scale), large-n-driven residual rather than a meaningful shape failure.
-  413/426's single several-sigma outlier event (see below) and `adr/0025`'s independent
-  structural-unusualness flag both still apply unchanged.
+  this session at `ep_min=5.5, eq_min=3.5`, already superseded twice and now superseded
+  again).
+- With the turn-on term, ER refit quality improved further and uniformly: chi2/dof
+  0.83-1.21, ksp 0.79-1.000 across all 14 -- no detector below the conventional ksp=0.05
+  threshold anymore (413, this change's own earlier outlier at ksp=0.020, is now at 0.991;
+  426 at 0.853). NR chi2/dof 0.84-1.19, ksp 0.45-0.997, unaffected by this refinement.
+  `adr/0025`'s independent structural-unusualness flag for 413/426 still applies
+  unchanged (that flag concerns non-monotonic resolution-window safety near `valid_min`,
+  not fit quality).
 - The pre-cap single-outlier-event question (413: one event at 4.7 sigma in a slice of 145;
   426: one event at 3.0 sigma in a slice of 877, both inside `CLEAN_NSIG=6.0`) was
-  investigated and, per an explicit decision, left uncut -- unaffected by this cap, since
-  both events are well under 300 keV.
+  investigated and, per an explicit decision, left uncut -- unaffected by either this cap
+  or the turn-on term, since both events are well under 300 keV.

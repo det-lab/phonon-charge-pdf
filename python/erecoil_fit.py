@@ -1397,7 +1397,8 @@ def fit_turnoff_const_plus_delta(erecoil, counts, raw_n_per_bin, erecoil_bin_wid
 
 def fit_sum_of_exponentials_plus_bump(erecoil, counts, raw_n_per_bin, erecoil_events, *,
                                       n_terms=2, fit_gauss_line=False, gauss_mu_bounds=(330.0, 400.0),
-                                      gauss_sigma_floor=3.0, erecoil_max=None, detector="", band="",
+                                      gauss_sigma_floor=3.0, fit_turn_on=False, turn_on_window=30.0,
+                                      turn_on_width_floor=0.1, erecoil_max=None, detector="", band="",
                                       calibration_source="", source="", n_restarts=150, n_seeds=10,
                                       n_candidates=5, rng=None):
     """Weighted least-squares fit of a sum of exponentials plus a
@@ -1405,11 +1406,46 @@ def fit_sum_of_exponentials_plus_bump(erecoil, counts, raw_n_per_bin, erecoil_ev
     Cf-252 ER's own bump+step-floor family, nrFanoII_paper2022's
     Cf_ER_Bump_Fitting_amy.ipynb), optionally plus a Gaussian line
     (adr/0020, ported from Ba-133 ER's own bump+line family,
-    nrFanoII_paper2022's Ba_ER_Bump_and_Line_Fitting_amy.ipynb):
+    nrFanoII_paper2022's Ba_ER_Bump_and_Line_Fitting_amy.ipynb), optionally
+    gated overall by a near-threshold turn-on (fit_turn_on=True, adr/0027's
+    own follow-up: real Cf-252 ER data, fine-binned, shows the same sharp
+    near-zero ramp-up `fit_turnon_times_sum_of_exponentials` already fits
+    for NR -- `_base_density`'s x_on/w_on were already orthogonal/optional
+    there, just never exercised by this family before):
 
-        density(Erecoil) = sum(a[i]*exp(-Erecoil/b[i])) + C*step(Erecoil)
+        density(Erecoil) = turn_on(Erecoil) *
+                           (sum(a[i]*exp(-Erecoil/b[i])) + C*step(Erecoil))
                           + bump(Erecoil) [+ gauss_line(Erecoil)]
         step(Erecoil) = 0.5*(1 - erf((Erecoil-x0_off)/w0_off))
+        turn_on(Erecoil) = 0.5*(1 + erf((Erecoil-x_on)/w_on))  [if fit_turn_on]
+
+    Matching `PErecoilFit.__call__`'s own convention (and
+    `fit_turnon_times_sum_of_exponentials`'s), the turn-on gates only the
+    exponential-terms-plus-floor base, not bump/gauss_line -- harmless in
+    practice since x_on sits within the first few keV, well before the
+    bump's own onset, where the turn-on is already saturated near 1.
+    x_on/w_on are both bounded, via a logistic transform (same pattern as
+    gauss_mu's own bounds), into [erecoil.min(), erecoil.min()+turn_on_window]
+    -- found necessary, not a precaution: an unconstrained x_on/w_on is
+    degenerate with Bump's own 7 free parameters (which are flexible enough
+    to mimic a broad rise on their own), and `curve_fit`'s method="lm" has
+    no bounds support, so for 3 of 4 detectors first tried, the optimizer
+    parked the "turn-on" at x_on=90-160 keV, aliasing with the bump's own
+    region instead of describing the actual near-threshold deficit this
+    was meant to capture. turn_on_window=30.0 keV is generous relative to
+    the scale already seen for the one detector that converged correctly
+    unconstrained (x_on=3.3 keV) and for NR's own turn-on (adr/0016:
+    x_on 3.4-8.8 keV), while staying well short of where Bump's own onset
+    typically sits (usually 50+ keV) -- not a free hyperparameter tuned
+    to any one detector's result. turn_on_width_floor=0.1 keV discards a
+    candidate whose w_on numerically collapses toward 0 outright (same
+    purpose, same place in the restart loop, as gauss_sigma_floor below) --
+    a near-zero w_on turns the smooth erf ramp into a near-step, which
+    matches a binned chi2 about as well as the real few-keV ramp (wide
+    equal-count bins average over either shape similarly) while
+    catastrophically failing a KS check against the real, unbinned events
+    (found directly: one detector converged to w_on=0.009 keV with
+    ksp~1e-23, against every other fitted w_on landing in 0.3-5.0 keV).
 
     x0_off/w0_off are NOT fit here. By default (erecoil_max=None,
     Cf-252 ER's own case), fixed at erecoil's own max (the equal-count
@@ -1517,13 +1553,33 @@ def fit_sum_of_exponentials_plus_bump(erecoil, counts, raw_n_per_bin, erecoil_ev
         mu = mu_lo + (mu_hi - mu_lo) / (1.0 + np.exp(-logit_mu))
         return p_gauss_amp ** 2, mu, np.exp(log_sigma_g)
 
+    turn_on_lo = float(erecoil.min())
+
+    def unpack_turn_on(params):
+        # Slotted right after the bump's own 8 params (indices 2*n_terms .. +7)
+        # -- positive indices, same convention as unpack_bump -- so it never
+        # collides with unpack_gauss's own params[-3:], which stays valid
+        # regardless of how many params sit before it. x_on/w_on both bounded
+        # into [turn_on_lo, turn_on_lo+turn_on_window] via a logistic transform
+        # (see this function's own docstring for why: otherwise degenerate
+        # with Bump).
+        if not fit_turn_on:
+            return None, None
+        logit_x_on, logit_w_on = params[2 * n_terms + 8], params[2 * n_terms + 9]
+        x_on = turn_on_lo + turn_on_window / (1.0 + np.exp(-logit_x_on))
+        w_on = turn_on_window / (1.0 + np.exp(-logit_w_on))
+        return x_on, w_on
+
     def unpack(popt):
         bump_vals = unpack_bump(popt)
-        return bump_vals + (unpack_gauss(popt) if fit_gauss_line else (None, None, None))
+        turn_on_vals = unpack_turn_on(popt)
+        gauss_vals = unpack_gauss(popt) if fit_gauss_line else (None, None, None)
+        return bump_vals + turn_on_vals + gauss_vals
 
     def model_hybrid(x, *params):
         a, b, C, bump_amp, bump_onset, bump_offset, edge_width, decay_1, decay_2, mix = unpack_bump(params)
-        base = _base_density(x, a, b, C, x0_off=x0_off_fixed, w0_off=w0_off_fixed)
+        x_on, w_on = unpack_turn_on(params)
+        base = _base_density(x, a, b, C, x_on=x_on, w_on=w_on, x0_off=x0_off_fixed, w0_off=w0_off_fixed)
         bump = _density_bump(x, bump_amp, bump_onset, bump_offset, edge_width, decay_1, decay_2, mix)
         total = base + bump
         if fit_gauss_line:
@@ -1547,6 +1603,16 @@ def fit_sum_of_exponentials_plus_bump(erecoil, counts, raw_n_per_bin, erecoil_ev
             mix0 = seed_rng.uniform(-2.0, 2.0)
             p0 = [*np.sqrt(a0), *np.log(b0), np.sqrt(C0), np.sqrt(bump_amp0), bump_onset0,
                  np.log(gap0), np.log(edge_width0), np.log(decay1_0), np.log(decay2_0), mix0]
+            if fit_turn_on:
+                # Same bounded-logistic convention as gauss_mu below, into
+                # [turn_on_lo, turn_on_lo+turn_on_window] for both x_on and w_on
+                # (see unpack_turn_on). Initial guess favors the low end of the
+                # window (near the data's own edge), matching
+                # fit_turnon_times_sum_of_exponentials's own initial-guess scale.
+                x_on_frac0 = seed_rng.uniform(0.01, 0.3)
+                w_on_frac0 = seed_rng.uniform(0.02, 0.3)
+                p0 += [np.log(x_on_frac0 / (1.0 - x_on_frac0)),
+                      np.log(w_on_frac0 / (1.0 - w_on_frac0))]
             if fit_gauss_line:
                 mu0 = seed_rng.uniform(mu_lo + 0.3 * (mu_hi - mu_lo), mu_hi - 0.1 * (mu_hi - mu_lo))
                 frac0 = (mu0 - mu_lo) / (mu_hi - mu_lo)
@@ -1559,6 +1625,16 @@ def fit_sum_of_exponentials_plus_bump(erecoil, counts, raw_n_per_bin, erecoil_ev
             except Exception:
                 continue
             if fit_gauss_line and unpack_gauss(popt)[2] < gauss_sigma_floor:
+                continue
+            if fit_turn_on and unpack_turn_on(popt)[1] < turn_on_width_floor:
+                # Same degenerate-collapse failure mode gauss_sigma_floor guards
+                # against: w_on numerically collapsing toward 0 turns the smooth
+                # erf ramp into a near-step, matching the binned chi2 about as
+                # well (a sharp step and a few-keV ramp both average out
+                # similarly over wide equal-count bins) while catastrophically
+                # failing the real, unbinned KS check (ksp ~1e-23 seen directly
+                # for one detector before this guard was added, every other
+                # fitted w_on in 0.3-5.0 keV).
                 continue
             if np.any(unpack_bump(popt)[1] <= 0):
                 # log_b underflowing to a decay length of exactly 0.0 (float64
@@ -1578,25 +1654,27 @@ def fit_sum_of_exponentials_plus_bump(erecoil, counts, raw_n_per_bin, erecoil_ev
     if not candidates:
         raise RuntimeError(f"fit_sum_of_exponentials_plus_bump: no successful fit in "
                            f"{n_seeds}x{n_restarts} restarts (n_terms={n_terms}, "
-                           f"fit_gauss_line={fit_gauss_line})")
+                           f"fit_gauss_line={fit_gauss_line}, fit_turn_on={fit_turn_on})")
     candidates.sort(key=lambda c: c[0])
 
     def terms_of(bump_amp, bump_onset, bump_offset, edge_width, decay_1, decay_2, mix,
-                gauss_amp, gauss_mu, gauss_sigma):
+                x_on, w_on, gauss_amp, gauss_mu, gauss_sigma):
         terms = [TurnOff(x0_off_fixed, w0_off_fixed),
                 Bump(float(bump_amp), float(bump_onset), float(bump_offset), float(edge_width),
                      float(decay_1), float(decay_2), float(mix))]
+        if x_on is not None:
+            terms.append(TurnOn(float(x_on), float(w_on)))
         if gauss_amp is not None:
             terms.append(GaussLine(float(gauss_amp), float(gauss_mu), float(gauss_sigma)))
         return terms
 
     def ksp_of(popt):
         a, b, C, bump_amp, bump_onset, bump_offset, edge_width, decay_1, decay_2, mix, \
-            gauss_amp, gauss_mu, gauss_sigma = unpack(popt)
+            x_on, w_on, gauss_amp, gauss_mu, gauss_sigma = unpack(popt)
         candidate_fit = PErecoilFit(a, b, C, erecoil_max=erecoil_max_final, valid_min=0.0,
                                     terms=terms_of(bump_amp, bump_onset, bump_offset, edge_width,
-                                                  decay_1, decay_2, mix, gauss_amp, gauss_mu,
-                                                  gauss_sigma))
+                                                  decay_1, decay_2, mix, x_on, w_on, gauss_amp,
+                                                  gauss_mu, gauss_sigma))
         return check_fit_against_events(candidate_fit, events).pvalue
 
     distinct = []
@@ -1607,11 +1685,12 @@ def fit_sum_of_exponentials_plus_bump(erecoil, counts, raw_n_per_bin, erecoil_ev
             break
     best_chi2, best_popt = max(distinct, key=lambda cp: ksp_of(cp[1]))
     a, b, C, bump_amp, bump_onset, bump_offset, edge_width, decay_1, decay_2, mix, \
-        gauss_amp, gauss_mu, gauss_sigma = unpack(best_popt)
+        x_on, w_on, gauss_amp, gauss_mu, gauss_sigma = unpack(best_popt)
     dof = len(erecoil) - len(best_popt)
     return PErecoilFit(a, b, C, erecoil_max=erecoil_max_final, valid_min=0.0,
                        terms=terms_of(bump_amp, bump_onset, bump_offset, edge_width,
-                                     decay_1, decay_2, mix, gauss_amp, gauss_mu, gauss_sigma),
+                                     decay_1, decay_2, mix, x_on, w_on, gauss_amp, gauss_mu,
+                                     gauss_sigma),
                        detector=detector, band=band, calibration_source=calibration_source, source=source,
                        chi2_dof=best_chi2 / dof if dof > 0 else float("nan"))
 

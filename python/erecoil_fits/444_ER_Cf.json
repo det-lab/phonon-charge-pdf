@@ -1,29 +1,31 @@
 {
   "kind": "fit",
-  "family": "sum_of_exponentials_plus_const",
-  "formula": "density(Erecoil) = sum(a[i] * exp(-Erecoil / b[i]) for i in range(len(a))) + C",
+  "family": "turnon_times_sum_of_exponentials_plus_const",
+  "formula": "density(Erecoil) = (0.5*(1 + erf((Erecoil - x_on) / w_on))) * (sum(a[i] * exp(-Erecoil / b[i]) for i in range(len(a))) + C)",
   "a": [
-    0.00038905540136936436
+    0.005026698624043459
   ],
   "b": [
-    0.0070112686859198844
+    50.241257743069276
   ],
-  "C": 5.528786540711713e-13,
-  "sha256": "b012c30914b302fd9f964371cb8388897feb03c5a7599cbc8a0de2274a7ce066",
+  "C": 2.421356133273607e-10,
+  "sha256": "a9156698708259e594b400c741e7c5704f7c417a023f233294f8437a6db8290b",
   "detector": "444",
   "calibration_source": "Cf-252",
   "source": "cf_er_bump_refit.py (adr/0019 real 14-detector refit)",
   "valid_min": 4.8011925,
   "valid_max": 300.0,
+  "x_on": 3.5998796018440853,
+  "w_on": 3.5409649950437405,
   "x0_off": 600.0,
   "w0_off": 30.0,
-  "bump_amplitude": 0.0006402108242108478,
-  "bump_onset": 102.68052407035535,
-  "bump_offset": 351.40457802567744,
-  "bump_edge_width": 53.689905046950464,
-  "bump_decay_1": 14.392404157926284,
-  "bump_decay_2": 147.58009194476554,
-  "bump_decay_mix": 1.7277532546943204e-08,
+  "bump_amplitude": 0.0007764177818918534,
+  "bump_onset": 114.21521200801286,
+  "bump_offset": 328.637972114827,
+  "bump_edge_width": 38.166071388426936,
+  "bump_decay_1": 162.56602176724448,
+  "bump_decay_2": 14.067451752526535,
+  "bump_decay_mix": 0.9999998008996064,
   "band": "ER",
-  "chi2_dof": 1.7847177297033763
+  "chi2_dof": 1.129473212311621
 }
