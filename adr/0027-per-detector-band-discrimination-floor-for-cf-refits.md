@@ -219,24 +219,69 @@ uses them; NR is untouched by this refinement (its own `TurnOn` term remains jus
 `adr/0016`'s separate, still-valid near-threshold-trigger reasoning, and its own loading
 code still applies the original `BAND_DISCRIM` `(pt, qi)` cut, unchanged).
 
+## A sixth refinement: NR's turn-on wasn't hardware threshold either
+
+Prompted by the ER fix, the same question was asked of NR's own `TurnOn` term, in place
+since `adr/0016` and never previously doubted: "I promise this is not hardware threshold.
+Is there another cut we're applying to the data?" Checked directly (NR's own loading
+applies the same `BAND_DISCRIM` cut ER's did, plus a second, NR-only `NR_EQ_MIN` qi floor,
+carefully derived via per-detector KDE to separate a confirmed diffuse noise population
+from the real NR band):
+
+- Removing `BAND_DISCRIM` alone: little change (ratio stayed ~0.00-0.23, severely
+  suppressed, for every detector).
+- Removing `NR_EQ_MIN` alone (keeping `BAND_DISCRIM`): no change at all (`BAND_DISCRIM`
+  alone already fully suppresses the first 3 keV for every detector on its own).
+- Removing **both**: ratio jumps to ~0.54-1.63 -- flat, no systematic deficit.
+
+So, unlike ER, NR's own near-zero deficit is NOT a single avoidable cut-geometry bug --
+both cuts independently suppress it. But the events that reappear when both are removed
+are not clean signal: in every detector, 81-100% of the readmitted events in the first
+3 keV sit below `NR_EQ_MIN`'s own KDE-verified noise/signal valley, and 3-35% have
+outright **negative** `qi` -- not physically possible as a real ionization energy, and a
+direct, concrete sign of pedestal/electronic-noise contamination, not recoverable signal.
+`EP_MIN`/`NR_EQ_MIN`/`BAND_DISCRIM` are each legitimately removing confirmed noise here
+(unlike ER's cut, which was simply anchored on the wrong line) -- but `adr/0016`'s
+"hardware trigger-threshold efficiency" explanation for *why* a turn-on term was needed
+is likely the wrong physical story for what's actually a confirmed data-quality boundary,
+not a describable efficiency curve.
+
+**Fix:** handle NR's near-threshold region the same way Ba's own ER band already does
+(rather than inventing a new mechanism): find where trustworthy data begins and exclude
+below it via `valid_min`, with no model term pretending to describe the shape there.
+Reused `correct_nr_threshold_turnon`'s existing peak-finder (`model="exp"`, already
+validated for NR's own shape in the older table-extraction pipeline, not something built
+new for this) to locate each detector's own trust boundary, then added `fit_turn_on=True`
+as the (backward-compatible) default to `fit_turnon_times_sum_of_exponentials` -- set
+`fit_turn_on=False` for NR to fit the plain `sum_of_exponentials_plus_const` family above
+that boundary, both the histogram inputs and the real events used for the KS check masked
+to `>= valid_min` before fitting (same convention `ba_er_bump_gauss_refit.py` already
+uses). All 14 detectors converge well: chi2/dof 0.83-1.25, ksp 0.25-0.98, `valid_min`
+9.2-18.6 keV.
+
 ## Consequences
 
 - All 28 `erecoil_fits/*_Cf.json` files change identity/hash again (new `sha256`, new
-  coefficients, ER's `a`/`b` single-element, ER's `valid_min` now derived from
-  `BAND_DISCRIM`'s own radius projected onto ER's line -- no `TurnOn` term) -- any
+  coefficients, ER's `a`/`b` single-element, neither band carries a `TurnOn` term anymore
+  -- ER's `valid_min` derived from `BAND_DISCRIM`'s own radius projected onto ER's line,
+  NR's `valid_min` found by `correct_nr_threshold_turnon`'s peak search) -- any
   already-built normalization table, `box_ranges_ER.json`/`box_ranges_NR.json`, or
   `boxsearch` result computed against any earlier coefficients is now stale. Re-running
   `boxsearch`/the floor-search against these new fits remains an explicit **separate
   follow-up**, not part of this change (includes the `413_ER_Cf` pilot table built earlier
   this session at `ep_min=5.5, eq_min=3.5`, already superseded multiple times and now
   superseded again).
-- Final ER refit quality (no turn-on term, `er_floor` from `BAND_DISCRIM`'s own radius):
-  chi2/dof 0.88-1.27, ksp 0.80-1.00 across all 14 -- no detector below the conventional
-  ksp=0.05 threshold (426, this ADR's own recurring hardest case, is now at 0.80). NR
-  chi2/dof 0.84-1.19, ksp 0.45-0.997, unaffected by this refinement -- its own `TurnOn`
-  term and `BAND_DISCRIM` loading are both untouched. `adr/0025`'s independent structural-
-  unusualness flag for 413/426 still applies unchanged (that flag concerns non-monotonic
-  resolution-window safety near `valid_min`, not fit quality).
+- Final refit quality: ER chi2/dof 0.88-1.27, ksp 0.80-1.00 across all 14 (426, this ADR's
+  own recurring hardest case, is now at 0.80); NR chi2/dof 0.83-1.25, ksp 0.25-0.98 across
+  all 14. No detector in either band below the conventional ksp=0.05 threshold.
+  `adr/0025`'s independent structural-unusualness flag for 413/426 still applies
+  unchanged (that flag concerns non-monotonic resolution-window safety near `valid_min`,
+  not fit quality).
+- `fit_turn_on`/`turn_on_window`/`turn_on_width_floor` (added to
+  `fit_sum_of_exponentials_plus_bump` for ER's own investigation) and the new
+  `fit_turn_on=False` option on `fit_turnon_times_sum_of_exponentials` all remain in
+  `erecoil_fit.py` -- generically useful, already tested -- even though neither Cf band's
+  own production refit uses a `TurnOn` term anymore.
 - The pre-cap single-outlier-event question (413: one event at 4.7 sigma in a slice of 145;
   426: one event at 3.0 sigma in a slice of 877, both inside `CLEAN_NSIG=6.0`) was
   investigated and, per an explicit decision, left uncut -- unaffected by either this cap

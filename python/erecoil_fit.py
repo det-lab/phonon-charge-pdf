@@ -1100,9 +1100,9 @@ def _popt_distance(p1, p2):
 
 
 def fit_turnon_times_sum_of_exponentials(erecoil, counts, raw_n_per_bin, erecoil_events, *,
-                                         n_terms=2, detector="", band="", calibration_source="",
-                                         source="", n_restarts=150, n_seeds=10, n_candidates=5,
-                                         rng=None):
+                                         n_terms=2, fit_turn_on=True, detector="", band="",
+                                         calibration_source="", source="", n_restarts=150,
+                                         n_seeds=10, n_candidates=5, rng=None):
     """Weighted least-squares fit of a turn-on times sum-of-exponentials.
 
     Fits the `turnon_times_sum_of_exponentials_plus_const` family -- a
@@ -1129,6 +1129,18 @@ def fit_turnon_times_sum_of_exponentials(erecoil, counts, raw_n_per_bin, erecoil
         against during model selection -- see Notes.
     n_terms : int, optional
         Number of exponential terms. Default 2.
+    fit_turn_on : bool, optional
+        Default True (this family's own name/original purpose). Set
+        False to fit the plain `sum_of_exponentials_plus_const` family
+        instead -- no `x_on`/`w_on` at all, not even fixed ones -- for a
+        detector/cut combination where the near-threshold region is
+        known to be dominated by non-physical noise (confirmed via
+        direct investigation, not a hardware trigger-efficiency ramp at
+        all) rather than a describable turn-on shape; pair with a
+        `valid_min` set independently (e.g. by locating where the real
+        data begins, the same way Ba's own near-threshold handling
+        does) rather than asking this family to curve-fit a shape that
+        isn't really there.
     detector : str, optional
         Which physical detector this fit describes, passed through to
         the returned `PErecoilFit`.
@@ -1157,10 +1169,12 @@ def fit_turnon_times_sum_of_exponentials(erecoil, counts, raw_n_per_bin, erecoil
     -------
     erecoil_fit.PErecoilFit
         Carries a `TurnOn` term (so `family` reads as
-        `"turnon_times_sum_of_exponentials_plus_const"`),
-        `erecoil_max` = ``erecoil.max()``; `chi2_dof` recorded for
-        inspection -- check it, or better, `check_fit_against_events` with
-        the real unbinned events, before trusting the fit.
+        `"turnon_times_sum_of_exponentials_plus_const"`) unless
+        `fit_turn_on=False` (then `"sum_of_exponentials_plus_const"`,
+        no `TurnOn` term at all). `erecoil_max` = ``erecoil.max()``;
+        `chi2_dof` recorded for inspection -- check it, or better,
+        `check_fit_against_events` with the real unbinned events, before
+        trusting the fit.
 
     Raises
     ------
@@ -1203,8 +1217,11 @@ def fit_turnon_times_sum_of_exponentials(erecoil, counts, raw_n_per_bin, erecoil
     def model_hybrid(x, *params):
         p_a = np.asarray(params[:n_terms])
         log_b = np.asarray(params[n_terms:2 * n_terms])
-        p_C, x_on, log_w_on = params[-3], params[-2], params[-1]
-        return _base_density(x, p_a ** 2, np.exp(log_b), p_C ** 2, x_on=x_on, w_on=np.exp(log_w_on))
+        if fit_turn_on:
+            p_C, x_on, log_w_on = params[-3], params[-2], params[-1]
+            return _base_density(x, p_a ** 2, np.exp(log_b), p_C ** 2, x_on=x_on, w_on=np.exp(log_w_on))
+        p_C = params[-1]
+        return _base_density(x, p_a ** 2, np.exp(log_b), p_C ** 2)
 
     candidates = []
     for seed_offset in range(n_seeds):
@@ -1213,9 +1230,11 @@ def fit_turnon_times_sum_of_exponentials(erecoil, counts, raw_n_per_bin, erecoil
             a0 = seed_rng.uniform(0.1, 1.0, n_terms) * scale
             b0 = seed_rng.uniform(0.05, 1.0, n_terms) * erange
             C0 = seed_rng.uniform(0.0, 0.1) * scale
-            x_on0 = seed_rng.uniform(erecoil.min(), erecoil.min() + 0.1 * erange + 1.0)
-            w_on0 = seed_rng.uniform(0.01, 0.2) * erange + 0.1
-            p0 = [*np.sqrt(a0), *np.log(b0), np.sqrt(C0), x_on0, np.log(w_on0)]
+            p0 = [*np.sqrt(a0), *np.log(b0), np.sqrt(C0)]
+            if fit_turn_on:
+                x_on0 = seed_rng.uniform(erecoil.min(), erecoil.min() + 0.1 * erange + 1.0)
+                w_on0 = seed_rng.uniform(0.01, 0.2) * erange + 0.1
+                p0 += [x_on0, np.log(w_on0)]
             try:
                 popt, _ = curve_fit(model_hybrid, erecoil, counts, p0=p0, sigma=sigma_abs,
                                    absolute_sigma=True, method="lm", maxfev=30000)
@@ -1234,8 +1253,11 @@ def fit_turnon_times_sum_of_exponentials(erecoil, counts, raw_n_per_bin, erecoil
 
     def unpack(popt):
         p_a, log_b = popt[:n_terms], popt[n_terms:2 * n_terms]
-        p_C, x_on, log_w_on = popt[-3], popt[-2], popt[-1]
-        return p_a ** 2, np.exp(log_b), p_C ** 2, x_on, np.exp(log_w_on)
+        if fit_turn_on:
+            p_C, x_on, log_w_on = popt[-3], popt[-2], popt[-1]
+            return p_a ** 2, np.exp(log_b), p_C ** 2, x_on, np.exp(log_w_on)
+        p_C = popt[-1]
+        return p_a ** 2, np.exp(log_b), p_C ** 2, None, None
 
     events = np.asarray(erecoil_events, dtype=np.float64)
     e_lo, e_hi = float(events.min()), float(events.max())
@@ -1261,9 +1283,11 @@ def fit_turnon_times_sum_of_exponentials(erecoil, counts, raw_n_per_bin, erecoil
     a, b, C, x_on, w_on = unpack(best_popt)
     dof = len(erecoil) - len(best_popt)
     x0_off, w0_off = _default_turnoff_at_edge(float(erecoil.max()))
+    terms = [TurnOff(x0_off, w0_off)]
+    if fit_turn_on:
+        terms.insert(0, TurnOn(float(x_on), float(w_on)))
     return PErecoilFit(a, b, C, erecoil_max=float(erecoil.max()), valid_min=0.0,
-                       terms=[TurnOn(float(x_on), float(w_on)), TurnOff(x0_off, w0_off)],
-                       detector=detector, band=band,
+                       terms=terms, detector=detector, band=band,
                        calibration_source=calibration_source, source=source,
                        chi2_dof=best_chi2 / dof if dof > 0 else float("nan"))
 

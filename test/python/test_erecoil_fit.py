@@ -497,11 +497,14 @@ check("load_fit raises FileNotFoundError for an unknown name",
      _raises(lambda: load_fit("not_a_real_detector"), exc=FileNotFoundError))
 
 fit_nr = load_fit("402_NR_Cf")
-check("load_fit resolves an NR turn-on-family registry entry too (adr/0016)",
+check("load_fit resolves an NR registry entry too (adr/0016; no longer a turn-on family, "
+     "see adr/0027's sixth refinement)",
      (fit_nr.detector, fit_nr.band, fit_nr.calibration_source, fit_nr.family)
-     == ("402", "NR", "Cf-252", "turnon_times_sum_of_exponentials_plus_const"))
-check("load_fit's reconstructed NR fit keeps its own turn-on term",
-     fit_nr.turn_on is not None)
+     == ("402", "NR", "Cf-252", "sum_of_exponentials_plus_const"))
+check("load_fit's reconstructed NR fit has no turn-on term (adr/0027: the near-threshold "
+     "region is noise-dominated, not a describable turn-on, so it's excluded via valid_min "
+     "instead)",
+     fit_nr.turn_on is None)
 
 with open(os.path.join(REPO_ROOT, "python", "erecoil_fits", "432_ER_Ba.json")) as _f:
     _identity_432 = json.load(_f)
