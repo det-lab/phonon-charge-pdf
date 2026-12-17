@@ -3,29 +3,27 @@
   "family": "sum_of_exponentials_plus_const",
   "formula": "density(Erecoil) = sum(a[i] * exp(-Erecoil / b[i]) for i in range(len(a))) + C",
   "a": [
-    2.0953339028016765e-10,
-    0.002475549492426284
+    0.001876160537319192
   ],
   "b": [
-    126.18352527071643,
-    80.07412926250903
+    61.31777776074529
   ],
-  "C": 9.72108513898744e-05,
-  "sha256": "6b99516ba8735750c374da77e934f01a9833ba39c5cad38fc4ee9d60474d7f84",
+  "C": 0.001649184047916385,
+  "sha256": "37940667733c3f42a3940abd635fa5757d9e7b2eb20cc2b17c14bc89664957ce",
   "detector": "405",
   "calibration_source": "Cf-252",
-  "source": "cf_er_bump_refit.py (adr/0019 real 14-detector refit)",
-  "valid_min": 3.3940814000000006,
-  "valid_max": 816.8863311400005,
-  "x0_off": 816.8863311400005,
-  "w0_off": 40.84431655700003,
-  "bump_amplitude": 0.00010750343590052396,
-  "bump_onset": 211.4418463740571,
-  "bump_offset": 654.9425253122986,
-  "bump_edge_width": 66.91175472723023,
-  "bump_decay_1": 23.856486675467167,
-  "bump_decay_2": 223.30078736755033,
-  "bump_decay_mix": 9.573685850009694e-08,
+  "source": "cf_er_bump_refit.py (adr/0019 real 14-detector refit; adr/0027's sixth refinement: normalizes over [valid_min, erecoil_max], not [0, erecoil_max])",
+  "valid_min": 4.358565466666667,
+  "valid_max": 300.0,
+  "x0_off": 600.0,
+  "w0_off": 30.0,
+  "bump_amplitude": 0.013441155261452625,
+  "bump_onset": 200.364460753447,
+  "bump_offset": 205.7931633115923,
+  "bump_edge_width": 54.15260471624519,
+  "bump_decay_1": 8477.66810241154,
+  "bump_decay_2": 20.549460584020288,
+  "bump_decay_mix": 0.6747148575174133,
   "band": "ER",
-  "chi2_dof": 1.338259252707354
+  "chi2_dof": 0.8782071838818922
 }

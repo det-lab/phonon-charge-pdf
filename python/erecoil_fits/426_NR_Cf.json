@@ -1,26 +1,24 @@
 {
   "kind": "fit",
-  "family": "turnon_times_sum_of_exponentials_plus_const",
-  "formula": "density(Erecoil) = (0.5*(1 + erf((Erecoil - x_on) / w_on))) * (sum(a[i] * exp(-Erecoil / b[i]) for i in range(len(a))) + C)",
+  "family": "sum_of_exponentials_plus_const",
+  "formula": "density(Erecoil) = sum(a[i] * exp(-Erecoil / b[i]) for i in range(len(a))) + C",
   "a": [
-    0.021231427933118857,
-    0.0827100079779802
+    0.038500480771611424,
+    0.14075661348561952
   ],
   "b": [
-    29.292931687394958,
-    9.040529920599319
+    28.84127097329253,
+    8.847868802046351
   ],
-  "C": 2.693823946287182e-05,
-  "sha256": "764cc8c0f217ef939954a7696d347ec0ddff1c00120561be25adedcb5726b936",
+  "C": 3.756293149165142e-05,
+  "sha256": "0d71d93d3cbe0049d45979cd36dd6a91e5949b50811764c787608079d5609a0a",
   "detector": "426",
   "calibration_source": "Cf-252",
-  "source": "cf_nr_turnon_refit.py (adr/0016 real 14-detector refit)",
-  "valid_min": 0.0,
-  "valid_max": 196.74053857333345,
-  "x_on": 4.578956366556868,
-  "w_on": 3.0599143981988717,
-  "x0_off": 393.4810771466669,
-  "w0_off": 19.674053857333348,
+  "source": "cf_nr_turnon_refit.py (adr/0016 real 14-detector refit; adr/0027's valid_min-exclusion refinement, normalizing over [valid_min, erecoil_max] per its sixth refinement)",
+  "valid_min": 13.003004286666666,
+  "valid_max": 202.38293985000092,
+  "x0_off": 404.76587970000185,
+  "w0_off": 20.238293985000094,
   "band": "NR",
-  "chi2_dof": 1.096258080265115
+  "chi2_dof": 0.9871953820909963
 }
