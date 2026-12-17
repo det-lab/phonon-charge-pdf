@@ -378,6 +378,13 @@ class PErecoilFit:
     erecoil_max : float
         Upper bound of the Erecoil range `amplitudes`/`floor` (and any
         other raw amplitude below) were normalized against. See Notes.
+    erecoil_min : float, optional
+        Lower bound of that same normalization range. Default `valid_min`
+        (adr/0027's seventh refinement) -- independent of it in principle,
+        exactly the way `valid_max` defaults to, but is independent of,
+        `erecoil_max`: normalization and evaluation-trust are separate
+        concerns that happen to coincide in every fit shipped so far.
+        See Notes.
     terms : sequence of TurnOn, TurnOff, DeltaLine, Bump, GaussLine, optional
         Independent, orthogonal optional pieces composed on top of the
         base exponentials-plus-floor shape (adr/0018) -- at most one of
@@ -416,16 +423,19 @@ class PErecoilFit:
     matches PErecoilTable/PErecoil_NR/ER's own for consistency, not
     because anything would otherwise go wrong there.
 
-    Normalized to integrate to 1 over [valid_min, erecoil_max] (adr/0027's
-    sixth refinement; was [0, erecoil_max] before, with valid_min folded
-    in as a lower bound here too) -- required explicitly at construction,
-    since a nonzero constant floor makes the density's integral over the
-    full [valid_min, infinity) diverge; there is no domain-free
-    normalization for this family the way there is for the closed form's
-    own two bare (already-normalized) exponentials. erecoil_max does not
+    Normalized to integrate to 1 over [erecoil_min, erecoil_max]
+    (adr/0027's seventh refinement; erecoil_min defaults to valid_min --
+    see below -- so in every fit shipped so far this is the same thing as
+    [valid_min, erecoil_max], but the two are independent parameters, the
+    same way valid_max is independent of, while defaulting to,
+    erecoil_max) -- required explicitly at construction, since a nonzero
+    constant floor makes the density's integral over the full
+    [erecoil_min, infinity) diverge; there is no domain-free normalization
+    for this family the way there is for the closed form's own two bare
+    (already-normalized) exponentials. erecoil_max/erecoil_min do not
     bound where this may be *evaluated* in principle (the underlying
-    family stays smooth well past it) -- only what range the stored
-    amplitudes/floor were scaled against, together with valid_min.
+    family stays smooth well past either edge) -- only what range the
+    stored amplitudes/floor were scaled against.
 
     valid_min/valid_max (default 0.0/erecoil_max) mark the range this fit
     is actually trustworthy over -- not a statement about smoothness, but
@@ -437,10 +447,10 @@ class PErecoilFit:
     this fit is registered (fortran_params below, or directly via
     PErecoil_fit_register) -- a direct Fortran caller gets the identical
     guard (a quiet NaN in place of a raised exception, Fortran having no
-    exceptions, but the same "don't trust this" signal). Normalizing from
-    valid_min rather than 0 matters whenever a caller excludes a
-    substantial, untrustworthy near-zero region without a term that
-    itself suppresses density there (adr/0027's NR fix: the bare
+    exceptions, but the same "don't trust this" signal). erecoil_min
+    defaulting to valid_min (rather than 0) matters whenever a caller
+    excludes a substantial, untrustworthy near-zero region without a term
+    that itself suppresses density there (adr/0027's NR fix: the bare
     sum_of_exponentials_plus_const family, extrapolated back to 0, can
     assign most of its own mass to the very region valid_min exists to
     exclude -- normalizing from 0 would then starve the trusted region of
@@ -497,7 +507,7 @@ class PErecoilFit:
     line's exact collapse).
     """
 
-    def __init__(self, amplitudes, decay_lengths, floor, *, erecoil_max, terms=(),
+    def __init__(self, amplitudes, decay_lengths, floor, *, erecoil_max, erecoil_min=None, terms=(),
                  valid_min=0.0, valid_max=None,
                  detector="", band="", calibration_source="", source="", chi2_dof=None,
                  is_closed_form=False):
@@ -551,18 +561,22 @@ class PErecoilFit:
         if delta_line is not None and not (valid_min <= delta_line.energy <= valid_max):
             raise ValueError(f"DeltaLine.energy={delta_line.energy!r} must fall within "
                              f"[valid_min={valid_min!r}, valid_max={valid_max!r}]")
+        if erecoil_min is None:
+            erecoil_min = valid_min
+        if not erecoil_min >= 0:
+            raise ValueError(f"erecoil_min must be >= 0, got {erecoil_min!r}")
 
         x_on = turn_on.threshold if turn_on is not None else None
         w_on = turn_on.width if turn_on is not None else None
         x0_off = turn_off.cutoff if turn_off is not None else None
         w0_off = turn_off.width if turn_off is not None else None
         extra_terms = [t for t in (bump, gauss_line) if t is not None]
-        raw_norm = _raw_integral(valid_min, erecoil_max, amplitudes, decay_lengths, floor,
+        raw_norm = _raw_integral(erecoil_min, erecoil_max, amplitudes, decay_lengths, floor,
                                  x_on, w_on, x0_off, w0_off, extra_terms)
         raw_norm += delta_line.weight if delta_line is not None else 0.0
         if not raw_norm > 0:
             raise ValueError(
-                f"fit integrates to {raw_norm!r} over [{valid_min}, {erecoil_max}]; cannot normalize")
+                f"fit integrates to {raw_norm!r} over [{erecoil_min}, {erecoil_max}]; cannot normalize")
 
         self.amplitudes = amplitudes / raw_norm
         self.decay_lengths = decay_lengths
@@ -577,6 +591,7 @@ class PErecoilFit:
                            if gauss_line is not None else None)
         self._extra_terms = [t for t in (self.bump, self.gauss_line) if t is not None]
         self.erecoil_max = float(erecoil_max)
+        self.erecoil_min = float(erecoil_min)
         self.valid_min, self.valid_max = float(valid_min), float(valid_max)
         self.detector, self.band = detector, band
         self.calibration_source, self.source = calibration_source, source
@@ -882,6 +897,7 @@ class PErecoilFit:
         self._extra_terms = [t for t in (self.bump, self.gauss_line) if t is not None]
         self.valid_min, self.valid_max = float(identity["valid_min"]), float(identity["valid_max"])
         self.erecoil_max = self.valid_max
+        self.erecoil_min = self.valid_min
         self.detector = identity.get("detector", "")
         self.band = identity.get("band", "")
         self.calibration_source = identity.get("calibration_source", "")

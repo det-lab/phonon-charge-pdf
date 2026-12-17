@@ -289,9 +289,9 @@ normalization convention this term silently absorbed nearly all the normalized m
 leaving the *actually trusted* region's density at an absurdly tiny, already-broken scale
 (~1e-26 for 402) well before this session touched anything. Re-fit 402 and 405 with
 `n_terms=1` (joining Ba's existing `ONE_EXP_DETECTORS` group): 402 now chi2/dof=0.99,
-ksp=0.99; 405 chi2/dof=1.14, ksp=0.10 -- both clean, no more degenerate term. (413's
-milder version of the same pattern, found afterward, was left as-is for this round --
-numerically safe, just not ideal.)
+ksp=0.99; 405 chi2/dof=1.14, ksp=0.10 -- both clean, no more degenerate term. 413 showed
+the same pattern more mildly (a=1.49e6 vs 402's 1e24) and was fixed the same way once
+found: chi2/dof=1.39, ksp=0.37.
 
 Also fixed at the source: `fit_sum_of_exponentials_plus_bump` and
 `fit_turnon_times_sum_of_exponentials` now accept `valid_min` directly and pass it straight
@@ -299,6 +299,26 @@ into their own `PErecoilFit(...)` construction, instead of the old pattern (cons
 the default `valid_min=0.0`, then mutate `.valid_min` on the returned object afterward) --
 that mutation never actually renormalized anything, so every fresh refit was silently
 reintroducing this exact bug regardless of what valid_min was eventually recorded.
+
+## An eighth refinement: erecoil_min, mirroring erecoil_max/valid_max's existing split
+
+The sixth refinement above used `valid_min` directly as the normalization integral's own
+lower bound. But `erecoil_max` (the normalization integral's upper bound) and `valid_max`
+(the evaluation-trust upper bound, defaulting to `erecoil_max`) have always been two
+independent parameters in this module -- equal in every fit shipped so far, but
+independent in principle (a model can be normalized over a wider range than it's
+considered trustworthy to evaluate). Conflating `valid_min` with the normalization
+integral's own lower bound broke that symmetry on the low side.
+
+Added `erecoil_min` (optional, defaults to `valid_min`) as `PErecoilFit`'s own
+normalization-only lower bound, independent of `valid_min`'s evaluation-trust role, the
+same way `erecoil_max` is independent of `valid_max`. A pure API clarification: since no
+call site passes `erecoil_min` explicitly, every fit's own stored coefficients are
+unaffected (confirmed: reconstructing all 42 shipped fits through the new signature
+changes nothing beyond quadrature-tolerance-sized floating point noise, the same noise any
+double reconstruction through `__init__` introduces regardless of this change -- not
+re-ported, since `from_identity`'s own docstring already warns against this for files that
+don't need re-fitting).
 
 ## Consequences
 
@@ -319,11 +339,11 @@ reintroducing this exact bug regardless of what valid_min was eventually recorde
   unchanged (that flag concerns non-monotonic resolution-window safety near `valid_min`,
   not fit quality).
 - All 14 of Ba's own `erecoil_fits/*_ER_Ba.json` also change (normalization domain fix,
-  same as ER/NR Cf), with 402/405 additionally moving to `n_terms=1`. No dedicated
+  same as ER/NR Cf), with 402/405/413 additionally moving to `n_terms=1`. No dedicated
   visualization notebook exists for Ba's own refit (unlike `cf_refit_fits_vs_data_all14
   .ipynb`'s ER/NR Cf coverage) -- checked directly via chi2/dof and ksp instead: 402
-  0.99/0.99, 405 1.14/0.10, all 14 otherwise unchanged in shape (chi2/dof 0.88-1.65,
-  ksp 0.00-1.00 -- 424/425/426/432 sit below the conventional 0.05 threshold,
+  0.99/0.99, 405 1.14/0.10, 413 1.39/0.37, all 14 otherwise unchanged in shape (chi2/dof
+  0.88-1.65, ksp 0.00-1.00 -- 424/425/426/432 sit below the conventional 0.05 threshold,
   pre-existing from `adr/0020`, not introduced by this change; confirmed directly
   against this session's own starting coefficients).
 - `fit_turn_on`/`turn_on_window`/`turn_on_width_floor` (added to
